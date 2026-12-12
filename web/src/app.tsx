@@ -16,6 +16,12 @@ import { ConsonantSvg, VowelSvg } from "./glyphs/glyph-svg";
 
 type PartKey = "onset" | "nucleus" | "coda";
 
+const PART_LABEL: Record<PartKey, string> = {
+  onset: "Start",
+  nucleus: "Vowel",
+  coda: "End",
+};
+
 export function App() {
   const [glyphSet, setGlyphSet] = useState<GlyphSetData | null>(null);
   const [puzzle, setPuzzle] = useState<TodayPuzzle | null>(null);
@@ -25,6 +31,7 @@ export function App() {
   const [active, setActive] = useState<{ idx: number; part: PartKey }>({ idx: 0, part: "onset" });
   const [glyphHistory, setGlyphHistory] = useState<SlotFeedback[][]>([]);
   const [glyphError, setGlyphError] = useState<string | null>(null);
+  const [decoderOpen, setDecoderOpen] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
 
   const [answerText, setAnswerText] = useState("");
@@ -71,7 +78,7 @@ export function App() {
     setSlots((prev) =>
       prev.map((s, i) => (i === active.idx ? { ...s, [active.part]: value } : s))
     );
-    // Advance cursor naturally: onset -> nucleus -> next slot onset
+    // Advance cursor naturally: Start -> Vowel -> next syllable Start
     if (value !== null) {
       if (active.part === "onset") {
         setActive({ idx: active.idx, part: "nucleus" });
@@ -79,6 +86,14 @@ export function App() {
         setActive({ idx: active.idx + 1, part: "onset" });
       }
     }
+  };
+
+  const slotDraftPreview = (slot: SlotInput): string => {
+    const parts: string[] = [];
+    if (slot.onset) parts.push(consonantMap.get(slot.onset)?.hint ?? slot.onset);
+    if (slot.nucleus) parts.push(vowelMap.get(slot.nucleus)?.hint ?? slot.nucleus);
+    if (slot.coda) parts.push(consonantMap.get(slot.coda)?.hint ?? slot.coda);
+    return parts.join("·");
   };
 
   const handleGlyphSubmit = async () => {
@@ -89,7 +104,7 @@ export function App() {
       const res = await api.submitGlyphs(slots);
       setGlyphHistory((prev) => [...prev, res.slots]);
     } catch (err: unknown) {
-      setGlyphError(err instanceof Error ? err.message : "Could not check glyphs.");
+      setGlyphError(err instanceof Error ? err.message : "Could not check sounds.");
     } finally {
       setSubmitting(false);
     }
@@ -157,7 +172,7 @@ export function App() {
         </div>
       </header>
 
-      {/* Pitch 1: Écoute */}
+      {/* Step 1: Écoute */}
       <section className="card">
         <div className="section-head">
           <h2>1. Écoute</h2>
@@ -167,139 +182,11 @@ export function App() {
         <NeumeStrip rhythm={puzzle.rhythm} contour={puzzle.contour} />
       </section>
 
-      {/* Pitch 2: Transcription */}
+      {/* Step 2: Réponse (Required) */}
       <section className="card">
         <div className="section-head">
-          <h2>2. Transcription (optional)</h2>
-          <button
-            type="button"
-            className="btn-link"
-            onClick={() => setShowLegend((v) => !v)}
-          >
-            {showLegend ? "Hide glyph key" : "How to read glyphs"}
-          </button>
-        </div>
-
-        {showLegend && (
-          <div className="legend">
-            <p>
-              <strong>Consonants (Visible Speech):</strong> shape = manner (bar=stop, wave=fricative,
-              loop=nasal, hook=liquid, arc=glide), orientation = place (left=lips, up=tip, right=back,
-              down=throat), dot = voiced (filled) vs voiceless (hollow).
-            </p>
-            <p>
-              <strong>Vowels (Chladni plates):</strong> round plate = rounded lips, square = unrounded;
-              grid density = tongue height &amp; backness.
-            </p>
-          </div>
-        )}
-
-        <div
-          className="slot-grid"
-          style={{ gridTemplateColumns: `repeat(${slots.length}, minmax(0, 1fr))` }}
-        >
-          {slots.map((slot, idx) => {
-            const fb = latestFeedback?.[idx];
-            return (
-              <div key={idx} className={`slot-card ${fb?.solved ? "slot-solved" : ""}`}>
-                <div className="slot-parts">
-                  {(["onset", "nucleus", "coda"] as PartKey[]).map((part) => {
-                    const val = slot[part];
-                    const status = fb ? fb[part] : null;
-                    const isSelected = active.idx === idx && active.part === part;
-                    const cGlyph = part !== "nucleus" && val ? consonantMap.get(val) : null;
-                    const vGlyph = part === "nucleus" && val ? vowelMap.get(val) : null;
-                    return (
-                      <button
-                        key={part}
-                        type="button"
-                        className={[
-                          "part-btn",
-                          part === "nucleus" ? "part-nucleus" : "part-edge",
-                          isSelected ? "selected" : "",
-                          status ? `status-${status}` : "",
-                        ].join(" ")}
-                        onClick={() => setActive({ idx, part })}
-                        title={`Syllable ${idx + 1} ${part}`}
-                      >
-                        {cGlyph ? (
-                          <ConsonantSvg glyph={cGlyph} size={28} />
-                        ) : vGlyph ? (
-                          <VowelSvg glyph={vGlyph} size={30} />
-                        ) : (
-                          <span className="part-placeholder">
-                            {part === "nucleus" ? "V" : part === "onset" ? "C" : "c"}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="slot-hint">
-                  {fb?.soundHint ? <span className="sound-pill">“{fb.soundHint}”</span> : <span>#{idx + 1}</span>}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="palette-bar">
-          <span className="muted">
-            Editing syllable #{active.idx + 1} <strong>{active.part}</strong> (
-            {isVowelPart ? "vowel" : "consonant"})
-          </span>
-          <button type="button" className="btn-link" onClick={() => setPartValue(null)}>
-            Clear part
-          </button>
-        </div>
-
-        <div className={`palette-grid ${isVowelPart ? "palette-vowels" : "palette-consonants"}`}>
-          {isVowelPart
-            ? glyphSet.vowels.map((v) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  className="glyph-tile"
-                  onClick={() => setPartValue(v.id)}
-                  title={`/${v.ipa}/ — "${v.hint}" (${v.height} ${v.backness})`}
-                >
-                  <VowelSvg glyph={v} size={32} />
-                  <span className="tile-ipa">/{v.ipa}/</span>
-                </button>
-              ))
-            : glyphSet.consonants.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className="glyph-tile"
-                  onClick={() => setPartValue(c.id)}
-                  title={`/${c.ipa}/ — "${c.hint}" (${c.place} ${c.manner})`}
-                >
-                  <ConsonantSvg glyph={c} size={32} />
-                  <span className="tile-ipa">/{c.ipa}/</span>
-                </button>
-              ))}
-        </div>
-
-        <div className="action-row">
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={submitting || !!solvedResponse || glyphHistory.length >= maxGlyphSubs}
-            onClick={handleGlyphSubmit}
-          >
-            Check glyphs ({glyphHistory.length}/{maxGlyphSubs})
-          </button>
-          <span className="muted small">Green = exact · Amber = same family · Gray = wrong</span>
-        </div>
-        {glyphError && <p className="error-inline">{glyphError}</p>}
-      </section>
-
-      {/* Pitch 3: Réponse */}
-      <section className="card">
-        <div className="section-head">
-          <h2>3. Réponse</h2>
-          <span className="muted">Type the English phrase</span>
+          <h2>2. Réponse</h2>
+          <span className="muted">Guess the English phrase</span>
         </div>
 
         {solvedResponse ? (
@@ -313,10 +200,12 @@ export function App() {
         ) : (
           <form className="answer-form" onSubmit={handleAnswerSubmit}>
             <input
+              id="answer-input"
+              name="answer"
               type="text"
               value={answerText}
               onChange={(e) => setAnswerText(e.target.value)}
-              placeholder="e.g. Coffee or tea?"
+              placeholder="Type the English phrase you hear…"
               maxLength={120}
               autoComplete="off"
             />
@@ -340,6 +229,177 @@ export function App() {
               </div>
             ))}
           </div>
+        )}
+      </section>
+
+      {/* Optional: Sound Decoder (placed after required steps) */}
+      <section className="card card-optional">
+        <div className="section-head">
+          <div>
+            <h2>Sound Decoder (optional)</h2>
+            <p className="muted small">
+              Stuck? Spell out each syllable by sound to unlock clues. Skipping never lowers your max score.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-toggle"
+            aria-expanded={decoderOpen}
+            onClick={() => setDecoderOpen((v) => !v)}
+          >
+            {decoderOpen ? "Hide decoder" : "Open decoder"}
+          </button>
+        </div>
+
+        {decoderOpen && (
+          <>
+            <p className="decoder-howto">
+              <strong>How it works:</strong> Each card is 1 syllable (<strong>Start</strong> +{" "}
+              <strong>Vowel</strong> + <strong>End</strong>; Start &amp; End can be left blank). Tap a
+              slot, pick the sound you hear below, then click <strong>Check sounds</strong>.
+            </p>
+
+            <div
+              className="slot-grid"
+              style={{ gridTemplateColumns: `repeat(${slots.length}, minmax(0, 1fr))` }}
+            >
+              {slots.map((slot, idx) => {
+                const fb = latestFeedback?.[idx];
+                const draft = slotDraftPreview(slot);
+                const isSlotActive = active.idx === idx;
+                return (
+                  <div
+                    key={idx}
+                    className={[
+                      "slot-card",
+                      isSlotActive ? "slot-active" : "",
+                      fb?.solved ? "slot-solved" : "",
+                    ].join(" ")}
+                  >
+                    <div className="slot-title">Syllable {idx + 1}</div>
+                    <div className="slot-parts">
+                      {(["onset", "nucleus", "coda"] as PartKey[]).map((part) => {
+                        const val = slot[part];
+                        const status = fb ? fb[part] : null;
+                        const isSelected = active.idx === idx && active.part === part;
+                        const cGlyph = part !== "nucleus" && val ? consonantMap.get(val) : null;
+                        const vGlyph = part === "nucleus" && val ? vowelMap.get(val) : null;
+                        return (
+                          <button
+                            key={part}
+                            type="button"
+                            className={[
+                              "part-btn",
+                              part === "nucleus" ? "part-nucleus" : "part-edge",
+                              isSelected ? "selected" : "",
+                              status ? `status-${status}` : "",
+                            ].join(" ")}
+                            onClick={() => setActive({ idx, part })}
+                            title={`Syllable ${idx + 1} — ${PART_LABEL[part]} (${
+                              part === "nucleus" ? "required vowel" : "optional consonant"
+                            })`}
+                          >
+                            {cGlyph ? (
+                              <ConsonantSvg glyph={cGlyph} size={26} />
+                            ) : vGlyph ? (
+                              <VowelSvg glyph={vGlyph} size={28} />
+                            ) : (
+                              <span className="part-placeholder">{PART_LABEL[part]}</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="slot-hint">
+                      {fb?.soundHint ? (
+                        <span className="sound-pill">✓ “{fb.soundHint}”</span>
+                      ) : draft ? (
+                        <span>{draft}</span>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="palette-bar">
+              <span className="muted small">
+                Picking <strong>{PART_LABEL[active.part]}</strong> for{" "}
+                <strong>Syllable {active.idx + 1}</strong> ({isVowelPart ? "vowel" : "consonant"})
+              </span>
+              <div className="palette-bar-actions">
+                <button type="button" className="btn-link" onClick={() => setPartValue(null)}>
+                  Clear slot
+                </button>
+                <button
+                  type="button"
+                  className="btn-link"
+                  onClick={() => setShowLegend((v) => !v)}
+                >
+                  {showLegend ? "Hide shape key" : "Glyph shape key"}
+                </button>
+              </div>
+            </div>
+
+            {showLegend && (
+              <div className="legend">
+                <p>
+                  <strong>Consonants (Visible Speech):</strong> shape = manner (bar=stop, wave=fricative,
+                  loop=nasal, hook=liquid, arc=glide), orientation = place (left=lips, up=tip, right=back,
+                  down=throat), dot = voiced (filled) vs voiceless (hollow).
+                </p>
+                <p>
+                  <strong>Vowels (Chladni plates):</strong> round = rounded lips, square = unrounded;
+                  line density = tongue height &amp; backness.
+                </p>
+              </div>
+            )}
+
+            <div className={`palette-grid ${isVowelPart ? "palette-vowels" : "palette-consonants"}`}>
+              {isVowelPart
+                ? glyphSet.vowels.map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      className="glyph-tile"
+                      onClick={() => setPartValue(v.id)}
+                      title={`"${v.hint}" · IPA /${v.ipa}/ (${v.height} ${v.backness})`}
+                    >
+                      <VowelSvg glyph={v} size={30} />
+                      <span className="tile-hint">{v.hint}</span>
+                      <span className="tile-ipa">/{v.ipa}/</span>
+                    </button>
+                  ))
+                : glyphSet.consonants.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className="glyph-tile"
+                      onClick={() => setPartValue(c.id)}
+                      title={`"${c.hint}" · IPA /${c.ipa}/ (${c.place} ${c.manner})`}
+                    >
+                      <ConsonantSvg glyph={c} size={30} />
+                      <span className="tile-hint">{c.hint}</span>
+                      <span className="tile-ipa">/{c.ipa}/</span>
+                    </button>
+                  ))}
+            </div>
+
+            <div className="action-row">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={submitting || !!solvedResponse || glyphHistory.length >= maxGlyphSubs}
+                onClick={handleGlyphSubmit}
+              >
+                Check sounds ({glyphHistory.length}/{maxGlyphSubs})
+              </button>
+              <span className="muted small">Green = exact · Amber = similar sound · Gray = miss</span>
+            </div>
+            {glyphError && <p className="error-inline">{glyphError}</p>}
+          </>
         )}
       </section>
     </main>

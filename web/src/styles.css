@@ -98,6 +98,19 @@ h2 {
   gap: 14px;
 }
 
+.card-optional {
+  border-style: dashed;
+}
+
+.decoder-howto {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+  background: var(--surface-2);
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+
 .section-head {
   display: flex;
   justify-content: space-between;
@@ -248,8 +261,19 @@ button {
   gap: 6px;
 }
 
+.slot-card.slot-active {
+  border-color: rgba(99, 179, 237, 0.55);
+}
+
 .slot-card.slot-solved {
   border-color: var(--exact);
+}
+
+.slot-title {
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .slot-parts {
@@ -295,8 +319,16 @@ button {
 }
 
 .part-placeholder {
-  font-size: 0.72rem;
+  font-size: 0.65rem;
   color: var(--muted);
+}
+
+.part-nucleus {
+  border-style: solid;
+}
+
+.part-edge {
+  border-style: dashed;
 }
 
 .slot-hint {
@@ -312,8 +344,15 @@ button {
 
 .palette-bar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
+}
+
+.palette-bar-actions {
+  display: flex;
+  gap: 14px;
 }
 
 .palette-grid {
@@ -351,9 +390,17 @@ button {
   border-color: var(--accent);
 }
 
+.tile-hint {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.1;
+}
+
 .tile-ipa {
-  font-size: 0.72rem;
+  font-size: 0.66rem;
   color: var(--muted);
+  line-height: 1.1;
 }
 
 .action-row {
