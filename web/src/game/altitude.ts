@@ -1,9 +1,12 @@
 import type { AnswerResponse, SlotFeedback } from "../api/client";
 
 /**
- * Pure M1 altitude calculation (0..1000 m, monotonic):
+ * Pure M1 altitude calculation (0..1000 m, strictly monotonic):
  * - Glyphs: up to 400 m split evenly across slots, decaying x0.8 per attempt.
- * - Summit: up to 600 m decaying x0.85 per wrong answer; unclaimed slots credited at next-attempt rate.
+ * - Words (before summit): progressive climb based on exact (1.0) + present (0.45)
+ *   word matches relative to targetWordCount, capped at 90% of that attempt's summit share.
+ * - Summit: up to 600 m decaying x0.85 per wrong answer + unclaimed glyph credit at next attempt rate.
+ *   Never drops below previously reached altitude.
  */
 export function computeAltitude(
   slotCount: number,
@@ -27,15 +30,38 @@ export function computeAltitude(
     });
   });
 
-  const solved = answerHistory.some((a) => a.solved);
+  // Progressive climb from partial word guesses (takes best achieved so altitude never drops)
+  let bestWordMetres = 0;
+  let wrongCount = 0;
+  let solved = false;
+
+  for (const attempt of answerHistory) {
+    if (attempt.solved) {
+      solved = true;
+      break;
+    }
+    const targetWords = Math.max(1, Number(attempt.targetWordCount) || attempt.words.length || 1);
+    let exact = 0;
+    let present = 0;
+    for (const w of attempt.words) {
+      if (w.status === "exact") exact++;
+      else if (w.status === "present") present++;
+    }
+    const closeness = Math.min(0.9, (exact + 0.45 * present) / targetWords);
+    const attemptPotential = 600 * Math.pow(0.85, wrongCount);
+    bestWordMetres = Math.max(bestWordMetres, attemptPotential * closeness);
+    wrongCount++;
+  }
+
+  const preSummitAltitude = Math.floor(glyphMetres + bestWordMetres);
+
   if (solved) {
     const unclaimedCount = slotCount - claimed.size;
     const nextDecay = Math.pow(0.8, glyphHistory.length);
-    glyphMetres += unclaimedCount * perSlot * nextDecay;
-    const wrongAnswers = answerHistory.filter((a) => !a.solved).length;
-    const summitMetres = 600 * Math.pow(0.85, wrongAnswers);
-    return Math.floor(glyphMetres + summitMetres);
+    const totalGlyphMetres = glyphMetres + unclaimedCount * perSlot * nextDecay;
+    const summitMetres = 600 * Math.pow(0.85, wrongCount);
+    return Math.max(preSummitAltitude, Math.floor(totalGlyphMetres + summitMetres));
   }
 
-  return Math.floor(glyphMetres);
+  return preSummitAltitude;
 }

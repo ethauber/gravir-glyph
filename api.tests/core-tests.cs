@@ -26,6 +26,7 @@ public class AnswerMatcherTests
     {
         var eval = AnswerMatcher.Evaluate("tea or milk", "Coffee or tea?", ["coffee or tea"]);
         Assert.False(eval.Solved);
+        Assert.Equal(3, eval.TargetWordCount);
         Assert.Equal(3, eval.Words.Count);
         Assert.Equal(("tea", "present"), (eval.Words[0].Word, eval.Words[0].Status));
         Assert.Equal(("or", "exact"), (eval.Words[1].Word, eval.Words[1].Status));

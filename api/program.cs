@@ -153,6 +153,7 @@ app.MapPost("/api/answer", Results<Ok<AnswerResponse>, BadRequest<string>, Probl
     return TypedResults.Ok(new AnswerResponse(
         eval.Solved,
         eval.Words,
+        eval.TargetWordCount,
         eval.Solved ? puzzle.Heard : null,
         eval.Solved ? puzzle.Answer : null
     ));
@@ -190,6 +191,7 @@ public sealed record AnswerRequest(string? Text);
 public sealed record AnswerResponse(
     bool Solved,
     IReadOnlyList<WordFeedback> Words,
+    int TargetWordCount,
     string? Heard,
     string? Answer
 );

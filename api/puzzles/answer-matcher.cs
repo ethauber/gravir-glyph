@@ -4,7 +4,7 @@ namespace GravirGlyph.Api.Puzzles;
 
 public sealed record WordFeedback(string Word, string Status);
 
-public sealed record AnswerEvaluation(bool Solved, IReadOnlyList<WordFeedback> Words);
+public sealed record AnswerEvaluation(bool Solved, IReadOnlyList<WordFeedback> Words, int TargetWordCount);
 
 public static partial class AnswerMatcher
 {
@@ -62,9 +62,10 @@ public static partial class AnswerMatcher
 
     public static AnswerEvaluation Evaluate(string guessText, string canonicalAnswer, IReadOnlyList<string> accepted)
     {
+        var targetWords = Normalize(canonicalAnswer).Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var normGuess = Normalize(guessText);
         if (string.IsNullOrEmpty(normGuess))
-            return new AnswerEvaluation(false, []);
+            return new AnswerEvaluation(false, [], targetWords.Length);
 
         var guessWords = normGuess.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var acceptedSet = accepted
@@ -78,11 +79,11 @@ public static partial class AnswerMatcher
         {
             return new AnswerEvaluation(
                 true,
-                guessWords.Select(w => new WordFeedback(w, "exact")).ToList()
+                guessWords.Select(w => new WordFeedback(w, "exact")).ToList(),
+                targetWords.Length
             );
         }
 
-        var targetWords = Normalize(canonicalAnswer).Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var statuses = new string[guessWords.Length];
         var remaining = new Dictionary<string, int>(StringComparer.Ordinal);
 
@@ -116,6 +117,6 @@ public static partial class AnswerMatcher
             .Select((w, i) => new WordFeedback(w, statuses[i]))
             .ToList();
 
-        return new AnswerEvaluation(false, feedback);
+        return new AnswerEvaluation(false, feedback, targetWords.Length);
     }
 }

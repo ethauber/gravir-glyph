@@ -94,6 +94,8 @@ export interface components {
         AnswerResponse: {
             solved: boolean;
             words: components["schemas"]["WordFeedback"][];
+            /** Format: int32 */
+            targetWordCount: number | string;
             heard: null | string;
             answer: null | string;
         };
