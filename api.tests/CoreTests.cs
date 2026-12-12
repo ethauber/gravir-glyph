@@ -1,0 +1,161 @@
+using GravirGlyph.Api.Glyphs;
+using GravirGlyph.Api.Puzzles;
+using Xunit;
+
+namespace GravirGlyph.Api.Tests;
+
+public class AnswerMatcherTests
+{
+    [Fact]
+    public void NormalizesCasePunctuationAndContractions()
+    {
+        Assert.Equal("it is not ready", AnswerMatcher.Normalize("It's NOT ready?!"));
+        Assert.Equal("coffee or tea", AnswerMatcher.Normalize("  Coffee, or   tea? "));
+    }
+
+    [Fact]
+    public void AcceptsAlternateAnswers()
+    {
+        var eval = AnswerMatcher.Evaluate("Coffee or tea, please!", "Coffee or tea?", ["coffee or tea", "coffee or tea please"]);
+        Assert.True(eval.Solved);
+        Assert.All(eval.Words, w => Assert.Equal("exact", w.Status));
+    }
+
+    [Fact]
+    public void GivesWordleStylePerWordFeedback()
+    {
+        var eval = AnswerMatcher.Evaluate("tea or milk", "Coffee or tea?", ["coffee or tea"]);
+        Assert.False(eval.Solved);
+        Assert.Equal(3, eval.Words.Count);
+        Assert.Equal(("tea", "present"), (eval.Words[0].Word, eval.Words[0].Status));
+        Assert.Equal(("or", "exact"), (eval.Words[1].Word, eval.Words[1].Status));
+        Assert.Equal(("milk", "absent"), (eval.Words[2].Word, eval.Words[2].Status));
+    }
+}
+
+public class GlyphSetTests
+{
+    private static GlyphSet LoadRepoGlyphSet()
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "glyphs", "glyph-set.json"));
+        return GlyphSet.LoadFromFile(path);
+    }
+
+    [Fact]
+    public void MatchesExactFamilyAndWrongFeatures()
+    {
+        var set = LoadRepoGlyphSet();
+
+        Assert.Equal("exact", set.CompareConsonant("p", "p"));
+        Assert.Equal("family", set.CompareConsonant("p", "b")); // same place + manner
+        Assert.Equal("family", set.CompareConsonant("p", "f")); // same place (lips)
+        Assert.Equal("family", set.CompareConsonant("p", "t")); // same manner (stop)
+        Assert.Equal("wrong", set.CompareConsonant("p", "l"));  // tip + liquid
+
+        Assert.Equal("exact", set.CompareVowel("i", "i"));
+        Assert.Equal("family", set.CompareVowel("i", "u")); // same height
+        Assert.Equal("family", set.CompareVowel("i", "e")); // same backness
+        Assert.Equal("wrong", set.CompareVowel("i", "o"));  // mid + back
+    }
+
+    [Fact]
+    public void RevealsEnglishSoundHintOnlyWhenSlotSolved()
+    {
+        var set = LoadRepoGlyphSet();
+
+        var wrong = set.EvaluateSlot(0, "k", "o", null, new SlotInput("k", "i", null));
+        Assert.False(wrong.Solved);
+        Assert.Null(wrong.SoundHint);
+
+        var solved = set.EvaluateSlot(0, "k", "o", null, new SlotInput("k", "o", null));
+        Assert.True(solved.Solved);
+        Assert.Equal("koh", solved.SoundHint);
+    }
+}
+
+public class PuzzleStoreTests
+{
+    private static GlyphSet LoadRepoGlyphSet()
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "glyphs", "glyph-set.json"));
+        return GlyphSet.LoadFromFile(path);
+    }
+
+    [Fact]
+    public void SelectsExactDateOrCyclesDeterministically()
+    {
+        var tmp = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tmp, """
+                {
+                  "glyphSetVersion": 1,
+                  "scoringVersion": 1,
+                  "puzzles": [
+                    {
+                      "number": 1,
+                      "publishDate": "2026-12-12",
+                      "heard": "Qu'eau fit, hors thé ?",
+                      "answer": "Coffee or tea?",
+                      "accepted": ["coffee or tea"],
+                      "clipId": "abc123",
+                      "slots": [{ "onset": "k", "nucleus": "o", "rhythm": "long", "contour": 0.5 }]
+                    },
+                    {
+                      "number": 2,
+                      "publishDate": "2026-12-13",
+                      "heard": "Deux chats d'eau.",
+                      "answer": "The shadow",
+                      "accepted": ["the shadow"],
+                      "clipId": "def456",
+                      "slots": [{ "onset": "d", "nucleus": "o", "rhythm": "short", "contour": 0.4 }]
+                    }
+                  ]
+                }
+                """);
+
+            var store = new PuzzleStore(tmp, LoadRepoGlyphSet());
+            Assert.Equal(2, store.Count);
+            Assert.Equal(1, store.GetForDate(new DateOnly(2026, 12, 12))!.Number);
+            Assert.Equal(2, store.GetForDate(new DateOnly(2026, 12, 13))!.Number);
+            // Any future date still resolves cleanly via cyclic fallback
+            Assert.NotNull(store.GetForDate(new DateOnly(2027, 1, 1)));
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void RejectsUnknownGlyphIdInManifest()
+    {
+        var tmp = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tmp, """
+                {
+                  "glyphSetVersion": 1,
+                  "scoringVersion": 1,
+                  "puzzles": [
+                    {
+                      "number": 1,
+                      "publishDate": "2026-12-12",
+                      "heard": "Test",
+                      "answer": "Test",
+                      "accepted": ["test"],
+                      "clipId": "abc123",
+                      "slots": [{ "onset": "INVALID", "nucleus": "o", "rhythm": "long", "contour": 0.5 }]
+                    }
+                  ]
+                }
+                """);
+
+            Assert.Throws<InvalidOperationException>(() => new PuzzleStore(tmp, LoadRepoGlyphSet()));
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+}
