@@ -1,0 +1,26 @@
+# Secrets & local env
+.env
+*.tfvars
+!*.tfvars.example
+infra/backend.hcl
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+override.tf
+
+# Private puzzle content & pipeline output
+content/
+build/
+
+# .NET
+api/bin/
+api/obj/
+api.tests/bin/
+api.tests/obj/
+
+# Web
+web/node_modules/
+web/dist/

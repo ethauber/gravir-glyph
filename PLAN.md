@@ -33,9 +33,9 @@ Each day has one **ascent**: a short audio clip spoken like French whose pronunc
 ## 2. Architecture
 
 - **Single Hetzner box:** Caddy (`:80/:443`, TLS, same-origin) serves `/` (static web app), `/audio/*` (immutable cached clips), and proxies `/api/*` → API container. Postgres 17 runs on the internal Docker network only (no published ports).
-- **Web (`web/`):** Vite + TypeScript (Web Audio API + programmatic SVG glyphs).
-- **API (`api/`):** `.NET 10` minimal API + Npgsql, server-authoritative sessions and scoring.
-- **Content tools (`tools/`):** Local-only Python pipeline (TTS or recorded `.wav`, `espeak-ng`, `ffmpeg`, `librosa`/`scipy`) producing `build/audio/` + one-shot `build/manifest.json`.
+- **Web (`web/`):** Vite + React + TypeScript (Web Audio API + programmatic SVG glyphs). Generate TS API types from the `.NET` OpenAPI spec so client and server stay in sync.
+- **API (`api/`):** C# / `.NET 10` minimal API + Npgsql, server-authoritative sessions and scoring (low RAM on a small VPS; models/skills transfer directly to Unity/Godot).
+- **Content (`tools/`):** Skip Python for M1 — hand-author 5 puzzles and drop in 5 audio clips. Add offline Python/ffmpeg tooling later (M4) only when scaling content.
 - **Audio format:** Encode as `.m4a` (AAC) or `.mp3` for reliable iOS Safari `decodeAudioData` support (avoid raw `.opus`).
 
 ### Spoiler & Content Rules
@@ -100,13 +100,17 @@ Managed via numbered SQL files in `api/Migrations/` applied in a transaction at 
 
 ---
 
-## 6. Milestones
+## 6. Milestones (Iterative — Ship Early)
 
-- **M0 — Repo cleanup:** Rename `daily-puzzle` → `gravir-glyph` / `gravir_glyph` in `infra/`, `docker-compose.yml`, `.gitignore` (`content/`, `build/`, `web/dist`, `*.tfvars`, `infra/backend.hcl`).
-- **M1 — Playable local prototype (validate fun first):** `glyphs/glyph-set.json` v1, SVG glyph renderer, 5 hand-crafted puzzles, core web loop (listen → transcribe → answer). Playtest with 3 people before expanding scope.
-- **M2 — API & DB:** Migrations, `import`, all Section 4 endpoints, `ForwardedHeaders` + rate limits, xUnit + Testcontainers Postgres tests (scoring, UTC rollover, reveal `404`, immutability, recovery restore).
-- **M3 — Content pipeline:** `tools/` audio normalization, syllable/contour extraction, manifest build, `pytest` fixtures, `make content` & `make publish`.
-- **M4 — Ship on Hetzner:** Remote state, volume, cloud-init + Docker secrets, TLS, DNS, mobile Safari audio smoke test, `terraform apply -replace` rebuild test.
+- **M0 — Repo cleanup:** Rename `daily-puzzle` → `gravir-glyph` / `gravir_glyph` in `infra/`, `docker-compose.yml`, `.gitignore`; clear deleted `daily-puzzle` files from git.
+- **M1 — Minimal playable v1, live on Hetzner:**
+  - `glyphs/glyph-set.json` v1 + 5 hand-authored puzzles & `.m4a`/`.mp3` clips (no Python pipeline yet).
+  - C# `.NET 10` minimal API (`/api/health`, `/api/glyphs/set`, `/api/puzzle/today`, `/api/glyphs`, `/api/answer`, OpenAPI spec, `UseForwardedHeaders()` + rate limits).
+  - Vite + React + TypeScript web app (listen → transcribe → answer loop + SVG glyphs, typed via OpenAPI).
+  - Deploy on Hetzner (`infra/` + Caddy TLS + Docker Compose) so v1 is playable online right away. Playtest with 3 people before expanding scope.
+- **M2 — Persistence, players & leaderboard:** Postgres migrations, `api import -`, full altitude scoring, anonymous `gg_player` cookie + recovery codes, leaderboard, logbook/archive, xUnit + Testcontainers tests (scoring, UTC rollover, reveal `404`, immutability, recovery restore).
+- **M3 — Infra hardening & ops:** Remote Terraform state + lockfile, persistent `hcloud_volume` (`/opt/app/data`), Docker Compose `secrets:`, nightly `pg_dump`, `terraform apply -replace` rebuild test, GHCR/non-root deploys.
+- **M4 — Content pipeline:** Offline `tools/` for audio normalization, syllable/contour extraction, manifest build, `pytest` fixtures, `make content` & `make publish`.
 - **M5 — Hints & polish (post-MVP):**
   - Hints: **Sonogramme** (spectrogram image via ISTFT + live `AnalyserNode`), **Oscillo** (stereo X/Y Lissajous scope), **Cadran** (DTMF tone + optional decoder).
   - Polish: Chladni share card, glyph primer, keyboard/reduced-motion support, unranked archive replay, CI checks (`terraform validate`, `tflint`, `trivy`, `gitleaks`).
@@ -117,5 +121,4 @@ Managed via numbered SQL files in `api/Migrations/` applied in a transaction at 
 
 1. **Hostname:** `glyph.audiet.dev` or a dedicated domain?
 2. **Voice:** French TTS (e.g. Piper) or own recordings?
-3. **API stack:** Keep `.NET 10` or consolidate into TypeScript/Python to avoid maintaining 3 runtimes?
-4. **Terraform state:** Hetzner Object Storage (adds monthly fee; verify S3 lockfile support) or HCP Terraform free tier ($0)?
+3. **Terraform state (M3):** Hetzner Object Storage (adds monthly fee; verify S3 lockfile support) or HCP Terraform free tier ($0)?
