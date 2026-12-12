@@ -1,5 +1,8 @@
 .PHONY: audio test dev-api dev-web up down publish deploy
 
+SSH_KEY ?= $(HOME)/.ssh/github_ed25519
+SSH_CMD = ssh -i $(SSH_KEY) -o IdentitiesOnly=yes
+
 audio:
 	./scripts/gen-audio.sh
 
@@ -22,10 +25,10 @@ down:
 # Usage: make publish HOST=gravir-glyph.audiet.dev
 publish:
 	@test -n "$(HOST)" || (echo "Set HOST=<ip-or-domain>" >&2; exit 1)
-	rsync -avz --delete content/audio/ root@$(HOST):/opt/app/data/content/audio/
-	rsync -avz content/puzzles.json root@$(HOST):/opt/app/data/content/puzzles.json
+	rsync -avz -e "$(SSH_CMD)" --delete content/audio/ root@$(HOST):/opt/app/data/content/audio/
+	rsync -avz -e "$(SSH_CMD)" content/puzzles.json root@$(HOST):/opt/app/data/content/puzzles.json
 
 # Usage: make deploy HOST=gravir-glyph.audiet.dev
 deploy:
 	@test -n "$(HOST)" || (echo "Set HOST=<ip-or-domain>" >&2; exit 1)
-	ssh root@$(HOST) 'cd /opt/app/src && git pull && docker compose --env-file /opt/app/.env up -d --build'
+	$(SSH_CMD) root@$(HOST) 'cd /opt/app/src && git pull && docker compose --env-file /opt/app/.env up -d --build'
