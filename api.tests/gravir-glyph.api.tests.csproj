@@ -11,6 +11,6 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\api\GravirGlyph.Api.csproj" />
+    <ProjectReference Include="..\api\gravir-glyph.api.csproj" />
   </ItemGroup>
 </Project>

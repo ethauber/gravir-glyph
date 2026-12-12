@@ -18,7 +18,7 @@ services:
   api:
     build:
       context: .
-      dockerfile: api/Dockerfile
+      dockerfile: api/dockerfile
     restart: unless-stopped
     environment:
       ConnectionStrings__Db: "Host=db;Database=gravir_glyph;Username=gravir_glyph;Password=${POSTGRES_PASSWORD:-devpassword}"
@@ -33,7 +33,7 @@ services:
   caddy:
     build:
       context: .
-      dockerfile: web/Dockerfile
+      dockerfile: web/dockerfile
     restart: unless-stopped
     ports:
       - "${HTTP_PORT:-80}:80"

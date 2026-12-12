@@ -9,10 +9,10 @@ import {
   type TodayPuzzle,
   type VowelGlyph,
 } from "./api/client";
-import { AudioPlayer } from "./audio/AudioPlayer";
-import { NeumeStrip } from "./components/NeumeStrip";
+import { AudioPlayer } from "./audio/audio-player";
+import { NeumeStrip } from "./components/neume-strip";
 import { computeAltitude } from "./game/altitude";
-import { ConsonantSvg, VowelSvg } from "./glyphs/GlyphSvg";
+import { ConsonantSvg, VowelSvg } from "./glyphs/glyph-svg";
 
 type PartKey = "onset" | "nucleus" | "coda";
 

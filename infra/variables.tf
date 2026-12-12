@@ -24,7 +24,7 @@ variable "domain" {
 }
 
 variable "repo_url" {
-  description = "Public git repo containing docker-compose.yml, Caddyfile, api/ and web/"
+  description = "Public git repo containing docker-compose.yml, caddyfile, api/ and web/"
   type        = string
 }
 

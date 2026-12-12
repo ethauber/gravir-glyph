@@ -4,11 +4,11 @@ audio:
 	./scripts/gen-audio.sh
 
 test:
-	dotnet test api.tests/GravirGlyph.Api.Tests.csproj --verbosity minimal
+	dotnet test api.tests/gravir-glyph.api.tests.csproj --verbosity minimal
 	cd web && npm test && npm run build
 
 dev-api:
-	ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5080 dotnet run --project api/GravirGlyph.Api.csproj --no-launch-profile
+	ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5080 dotnet run --project api/gravir-glyph.api.csproj --no-launch-profile
 
 dev-web:
 	cd web && npm run dev
