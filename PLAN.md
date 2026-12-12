@@ -1,0 +1,121 @@
+# gravir-glyph — Plan
+
+Daily Franglais listening puzzle on one Hetzner Cloud box (`github.com/ethauber/gravir-glyph`).
+Use `gravir-glyph` / `gravir_glyph` everywhere; no `daily-puzzle` references.
+
+---
+
+## 1. Game Design
+
+Each day has one **ascent**: a short audio clip spoken like French whose pronunciation is a homophone of an everyday **English** phrase.
+- Example: *« Qu'eau fit, hors thé ? »* `/ko fi ɔʁ te/` → **"Coffee or tea?"**
+
+### Loop (3 steps)
+1. **Écoute (Listen):** Play clip + `0.75×` slow mode. Free visual cues:
+   - **Rhythm strip:** short/long syllable markers (Morse-style).
+   - **Neume line:** pitch contour above the syllable slots.
+2. **Transcription (optional glyph cipher):** Fill each syllable slot (onset consonant, vowel nucleus, optional coda) from a shared glyph palette. Max **6 submissions/day**. Feedback per slot/part: `exact`, `same family` (same place or manner), or `wrong`. Correct slots show their English sound hint.
+3. **Réponse (Answer):** Type the English phrase. Case/punctuation/contraction-normalized + alternate accepted answers. Wordle-style per-word feedback (right place / wrong place / absent).
+
+### Glyphs (`glyphs/glyph-set.json`)
+- Single versioned source of truth shared by API, web client, and content tools (`glyph_set_version` stored per puzzle).
+- ~16 consonants (Visible Speech SVG strokes: manner = shape, place = orientation, voicing = filled/hollow dot) and ~10 vowels (Chladni pattern: mode `(m,n)` = height/backness, round/square plate = rounding). Generated programmatically from features.
+
+### Altitude Scoring (0–1000 m, monotonic)
+- **Glyphs (up to 400 m):** Split evenly across slots and parts; credited immediately on match (`×0.8` per submission).
+- **Summit (up to 600 m):** `600 × 0.85^(wrong answers) × hint factors` (Sonogramme `×0.8`, Oscillo `×0.75`; Cadran reveals 1 slot for `0 m`).
+- **Summit credit:** Unclaimed glyph parts are credited at next-submission rate on solve (direct solve with 0 glyph submissions = `1000 m`).
+- Giving up keeps earned glyph metres. Listens are unranked (client-side replay can't be verified).
+- Constants live in one versioned file (`scoring_version` stored per puzzle). Leaderboard ranks by `altitude DESC, solve_ms ASC`.
+
+---
+
+## 2. Architecture
+
+- **Single Hetzner box:** Caddy (`:80/:443`, TLS, same-origin) serves `/` (static web app), `/audio/*` (immutable cached clips), and proxies `/api/*` → API container. Postgres 17 runs on the internal Docker network only (no published ports).
+- **Web (`web/`):** Vite + TypeScript (Web Audio API + programmatic SVG glyphs).
+- **API (`api/`):** `.NET 10` minimal API + Npgsql, server-authoritative sessions and scoring.
+- **Content tools (`tools/`):** Local-only Python pipeline (TTS or recorded `.wav`, `espeak-ng`, `ffmpeg`, `librosa`/`scipy`) producing `build/audio/` + one-shot `build/manifest.json`.
+- **Audio format:** Encode as `.m4a` (AAC) or `.mp3` for reliable iOS Safari `decodeAudioData` support (avoid raw `.opus`).
+
+### Spoiler & Content Rules
+- Repo is public; `content/` and `build/` are gitignored. Never commit puzzle answers or audio.
+- Audio files use random 128-bit IDs (`/audio/<hex>.m4a`).
+- `make publish`: rsync `build/audio/` to `/opt/app/data/content/audio/`, then stream `build/manifest.json` over SSH stdin to `api import -` (manifest never lands on server disk).
+- **Reveal rule:** `publish_date < CURRENT_DATE` (UTC) enforced directly in SQL. Requesting today's or future puzzles via archive returns `404`.
+- `/api/puzzle/today` never returns glyph IDs, answers, or hint clip URLs (hint URLs return only after unlock).
+
+---
+
+## 3. Data Model (Postgres 17)
+
+Managed via numbered SQL files in `api/Migrations/` applied in a transaction at startup (`schema_migrations` table).
+
+- `puzzles (number PK, publish_date UNIQUE, heard, answer, accepted text[], clip_id, glyph_set_version, scoring_version, created_at, updated_at)`
+- `puzzle_slots (puzzle_number FK, idx, onset, nucleus, coda, rhythm, contour, PK(puzzle_number, idx))`
+- `puzzle_hints (puzzle_number FK, kind, clip_id, slot_idx, PK(puzzle_number, kind))`
+- `players (id uuid PK, display_name UNIQUE CI nullable, recovery_hash bytea nullable, created_at)`
+- `sessions (id uuid PK, player_id FK, puzzle_number FK, started_at, ended_at, summited, altitude, UNIQUE(player_id, puzzle_number))`
+- `events (id bigserial PK, session_id FK, kind, payload jsonb, altitude_after, at)`
+- `scores (session_id PK FK, puzzle_number, player_id, altitude, solve_ms)` indexed on `(puzzle_number, altitude DESC, solve_ms ASC)`
+
+**Import rules:** Validate glyph IDs + audio existence on `/srv/audio`, upsert in one transaction, reject edits where `publish_date <= CURRENT_DATE` unless `--fix` (alternates only), warn on gaps in the next 14 days.
+
+---
+
+## 4. API & Auth
+
+- **Anonymous identity:** Signed `gg_player` cookie (`HttpOnly; Secure; SameSite=Lax`, 1-year rolling). Optional 128-bit recovery code (shown once, stored as SHA-256 hash) to link another device. Optional display name (defaults to `Grimpeur #<id>`). No emails, passwords, or stored IPs.
+- **Rate limits (per IP):** 60/min global, 5/min on `/api/player` and `/api/player/restore`, 20/min on `/api/answer`. **Must configure ASP.NET `UseForwardedHeaders()` trusting Caddy's Docker network** so clients aren't all rate-limited under Caddy's IP.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/health` | Liveness |
+| POST | `/api/player` | Idempotent anonymous player + cookie |
+| POST | `/api/player/recovery` | Issue new recovery code (invalidates previous) |
+| POST | `/api/player/restore` | `{code}` → attach cookie to existing player |
+| PUT | `/api/player/name` | Set display name |
+| GET | `/api/glyphs/set` | Public glyph set |
+| GET | `/api/puzzle/today` | Clip URL, rhythm, contour, hints catalogue, session state |
+| POST | `/api/listen` | Record listen (stats only) |
+| POST | `/api/glyphs` | Submit slots → per-part feedback + altitude delta (cap 6/day) |
+| POST | `/api/hint/{name}` | Unlock hint → clip URL (+ slot index for Cadran) |
+| POST | `/api/answer` | `{text}` → per-word feedback, summit on solve |
+| POST | `/api/give-up` | Freeze session, keep earned altitude |
+| GET | `/api/leaderboard/today` | Top 20 + caller rank |
+| GET | `/api/me` | Profile, streaks, total elevation, summits |
+| GET | `/api/me/history` | Paginated logbook (`before`, `limit=30`) + past reveals |
+| GET | `/api/puzzles` | Archive list (`publish_date < today`) |
+| GET | `/api/puzzles/{number}` | Past puzzle reveal + stats (`404` if not past) |
+
+---
+
+## 5. Infrastructure (Hetzner + Terraform)
+
+- **Firewall:** Only `22` (locked to explicit `ssh_allowed_ips`, remove `0.0.0.0/0` default), `80`, `443`.
+- **Secrets:** Never in Terraform, `tfvars`, or `user_data`. Pass Hetzner token via `HCLOUD_TOKEN` env var (remove `hcloud_token` var). Cloud-init generates `db_password` and `session_key` on first boot (guarded by `[ -f ]`) into root-only files on the data volume and mounts them via Docker Compose `secrets:` (`/run/secrets/*`). `templatefile()` receives only `domain`, `repo_url`, `volume_id`.
+- **Persistence:** 10 GB `hcloud_volume` (`lifecycle { prevent_destroy = true }`) mounted at `/opt/app/data` holding `secrets/`, `pgdata/`, `caddy/`, `content/`. Rebuilding the server preserves DB, secrets, and TLS certs.
+- **State & backups:** Remote Terraform state with locking + committed `.terraform.lock.hcl`. Nightly `pg_dump` to off-box storage.
+- **Deploys:** Prefer prebuilt container images (GHCR) or non-root deploy user over building `.NET` + `Vite` as `root` directly on a small prod box.
+
+---
+
+## 6. Milestones
+
+- **M0 — Repo cleanup:** Rename `daily-puzzle` → `gravir-glyph` / `gravir_glyph` in `infra/`, `docker-compose.yml`, `.gitignore` (`content/`, `build/`, `web/dist`, `*.tfvars`, `infra/backend.hcl`).
+- **M1 — Playable local prototype (validate fun first):** `glyphs/glyph-set.json` v1, SVG glyph renderer, 5 hand-crafted puzzles, core web loop (listen → transcribe → answer). Playtest with 3 people before expanding scope.
+- **M2 — API & DB:** Migrations, `import`, all Section 4 endpoints, `ForwardedHeaders` + rate limits, xUnit + Testcontainers Postgres tests (scoring, UTC rollover, reveal `404`, immutability, recovery restore).
+- **M3 — Content pipeline:** `tools/` audio normalization, syllable/contour extraction, manifest build, `pytest` fixtures, `make content` & `make publish`.
+- **M4 — Ship on Hetzner:** Remote state, volume, cloud-init + Docker secrets, TLS, DNS, mobile Safari audio smoke test, `terraform apply -replace` rebuild test.
+- **M5 — Hints & polish (post-MVP):**
+  - Hints: **Sonogramme** (spectrogram image via ISTFT + live `AnalyserNode`), **Oscillo** (stereo X/Y Lissajous scope), **Cadran** (DTMF tone + optional decoder).
+  - Polish: Chladni share card, glyph primer, keyboard/reduced-motion support, unranked archive replay, CI checks (`terraform validate`, `tflint`, `trivy`, `gitleaks`).
+
+---
+
+## 7. Open Decisions
+
+1. **Hostname:** `glyph.audiet.dev` or a dedicated domain?
+2. **Voice:** French TTS (e.g. Piper) or own recordings?
+3. **API stack:** Keep `.NET 10` or consolidate into TypeScript/Python to avoid maintaining 3 runtimes?
+4. **Terraform state:** Hetzner Object Storage (adds monthly fee; verify S3 lockfile support) or HCP Terraform free tier ($0)?
