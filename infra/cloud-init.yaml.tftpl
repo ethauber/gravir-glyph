@@ -10,7 +10,7 @@ runcmd:
   # POSTGRES_PASSWORD only takes effect at initdb, so regenerating it
   # against an existing pgdata volume would lock the API out of its own
   # database. Alphanumeric only, to avoid quoting surprises in .env.
-  - mkdir -p /opt/app
+  - mkdir -p /opt/app /opt/app/data/content/audio
   - |
     if [ ! -f /opt/app/.env ]; then
       umask 077
@@ -18,6 +18,7 @@ runcmd:
         echo "POSTGRES_PASSWORD=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 48)"
         echo "SESSION_KEY=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 48)"
         echo "DOMAIN=${domain}"
+        echo "CONTENT_DIR=/opt/app/data/content"
       } > /opt/app/.env
     fi
   - chmod 600 /opt/app/.env
