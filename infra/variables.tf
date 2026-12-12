@@ -5,17 +5,17 @@ variable "project" {
 }
 
 # Check current types in the Hetzner console before changing this.
-# cx22 is x86. cax11 is ARM and cheaper, but then your .NET image
-# must be built for linux/arm64.
+# cx23 (2 vCPU, 4 GB RAM, x86) in EU is $6.49/mo — cheapest tier that cleanly
+# runs on-box .NET + Vite Docker builds without OOMing.
 variable "server_type" {
   type    = string
-  default = "cx22"
+  default = "cx23"
 }
 
 variable "location" {
-  description = "nbg1 / fsn1 / hel1 (EU) or ash / hil (US). Pick the one near your players."
+  description = "fsn1 / nbg1 / hel1 (EU, cheapest) or ash / hil (US)."
   type        = string
-  default     = "ash"
+  default     = "fsn1"
 }
 
 variable "domain" {

@@ -1,0 +1,11 @@
+.git
+.env
+content/
+build/
+infra/
+web/node_modules/
+web/dist/
+api/bin/
+api/obj/
+api.tests/bin/
+api.tests/obj/
