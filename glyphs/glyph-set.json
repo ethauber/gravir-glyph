@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "consonants": [
+    { "id": "p", "ipa": "p", "place": "lips",   "manner": "stop",      "voiced": false, "hint": "p",  "row": 0, "col": 0 },
+    { "id": "b", "ipa": "b", "place": "lips",   "manner": "stop",      "voiced": true,  "hint": "b",  "row": 0, "col": 1 },
+    { "id": "t", "ipa": "t", "place": "tip",    "manner": "stop",      "voiced": false, "hint": "t",  "row": 0, "col": 2 },
+    { "id": "d", "ipa": "d", "place": "tip",    "manner": "stop",      "voiced": true,  "hint": "d",  "row": 0, "col": 3 },
+    { "id": "k", "ipa": "k", "place": "back",   "manner": "stop",      "voiced": false, "hint": "k",  "row": 1, "col": 0 },
+    { "id": "g", "ipa": "ɡ", "place": "back",   "manner": "stop",      "voiced": true,  "hint": "g",  "row": 1, "col": 1 },
+    { "id": "f", "ipa": "f", "place": "lips",   "manner": "fricative", "voiced": false, "hint": "f",  "row": 1, "col": 2 },
+    { "id": "v", "ipa": "v", "place": "lips",   "manner": "fricative", "voiced": true,  "hint": "v",  "row": 1, "col": 3 },
+    { "id": "s", "ipa": "s", "place": "tip",    "manner": "fricative", "voiced": false, "hint": "s",  "row": 2, "col": 0 },
+    { "id": "z", "ipa": "z", "place": "tip",    "manner": "fricative", "voiced": true,  "hint": "z",  "row": 2, "col": 1 },
+    { "id": "ʃ", "ipa": "ʃ", "place": "back",   "manner": "fricative", "voiced": false, "hint": "sh", "row": 2, "col": 2 },
+    { "id": "ʁ", "ipa": "ʁ", "place": "throat", "manner": "fricative", "voiced": true,  "hint": "r",  "row": 2, "col": 3 },
+    { "id": "m", "ipa": "m", "place": "lips",   "manner": "nasal",     "voiced": true,  "hint": "m",  "row": 3, "col": 0 },
+    { "id": "n", "ipa": "n", "place": "tip",    "manner": "nasal",     "voiced": true,  "hint": "n",  "row": 3, "col": 1 },
+    { "id": "l", "ipa": "l", "place": "tip",    "manner": "liquid",    "voiced": true,  "hint": "l",  "row": 3, "col": 2 },
+    { "id": "w", "ipa": "w", "place": "lips",   "manner": "glide",     "voiced": true,  "hint": "w",  "row": 3, "col": 3 }
+  ],
+  "vowels": [
+    { "id": "i", "ipa": "i", "height": "high", "backness": "front",   "rounded": false, "chladni": [1, 3], "hint": "ee", "row": 0, "col": 0 },
+    { "id": "e", "ipa": "e", "height": "mid",  "backness": "front",   "rounded": false, "chladni": [1, 2], "hint": "ay", "row": 0, "col": 1 },
+    { "id": "ɛ", "ipa": "ɛ", "height": "low",  "backness": "front",   "rounded": false, "chladni": [1, 1], "hint": "eh", "row": 0, "col": 2 },
+    { "id": "y", "ipa": "y", "height": "high", "backness": "front",   "rounded": true,  "chladni": [1, 3], "hint": "ew", "row": 0, "col": 3 },
+    { "id": "ə", "ipa": "ə", "height": "mid",  "backness": "central", "rounded": true,  "chladni": [2, 2], "hint": "uh", "row": 0, "col": 4 },
+    { "id": "a", "ipa": "a", "height": "low",  "backness": "central", "rounded": false, "chladni": [2, 1], "hint": "ah", "row": 1, "col": 0 },
+    { "id": "ɑ", "ipa": "ɑ", "height": "low",  "backness": "back",    "rounded": false, "chladni": [3, 1], "hint": "aw", "row": 1, "col": 1 },
+    { "id": "ɔ", "ipa": "ɔ", "height": "low",  "backness": "back",    "rounded": true,  "chladni": [3, 1], "hint": "or", "row": 1, "col": 2 },
+    { "id": "o", "ipa": "o", "height": "mid",  "backness": "back",    "rounded": true,  "chladni": [3, 2], "hint": "oh", "row": 1, "col": 3 },
+    { "id": "u", "ipa": "u", "height": "high", "backness": "back",    "rounded": true,  "chladni": [3, 3], "hint": "oo", "row": 1, "col": 4 }
+  ]
+}

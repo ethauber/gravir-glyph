@@ -1,5 +1,5 @@
 # Export HCLOUD_TOKEN in your shell before running terraform.
-domain              = "glyph.audiet.dev"
+domain              = "gravir-glyph.audiet.dev"
 repo_url            = "https://github.com/ethauber/gravir-glyph.git"
 ssh_public_key_path = "~/.ssh/id_ed25519.pub"
 

@@ -1,6 +1,6 @@
 # gravir-glyph — Plan
 
-Daily Franglais listening puzzle on one Hetzner Cloud box (`github.com/ethauber/gravir-glyph`).
+Daily Franglais listening puzzle on one Hetzner Cloud box (`github.com/ethauber/gravir-glyph`, hosted at `gravir-glyph.audiet.dev`).
 Use `gravir-glyph` / `gravir_glyph` everywhere; no `daily-puzzle` references.
 
 ---
@@ -119,6 +119,5 @@ Managed via numbered SQL files in `api/Migrations/` applied in a transaction at 
 
 ## 7. Open Decisions
 
-1. **Hostname:** `glyph.audiet.dev` or a dedicated domain?
-2. **Voice:** French TTS (e.g. Piper) or own recordings?
-3. **Terraform state (M3):** Hetzner Object Storage (adds monthly fee; verify S3 lockfile support) or HCP Terraform free tier ($0)?
+1. **Voice:** French TTS (e.g. Piper) or own recordings?
+2. **Terraform state (M3):** Hetzner Object Storage (adds monthly fee; verify S3 lockfile support) or HCP Terraform free tier ($0)?

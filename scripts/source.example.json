@@ -1,0 +1,19 @@
+{
+  "glyphSetVersion": 1,
+  "scoringVersion": 1,
+  "puzzles": [
+    {
+      "number": 1,
+      "publishDate": "2026-12-12",
+      "heard": "Qu'eau fit, hors thé ?",
+      "answer": "Coffee or tea?",
+      "accepted": ["coffee or tea", "coffee or tea please"],
+      "slots": [
+        { "onset": "k", "nucleus": "o", "rhythm": "long",  "contour": 0.45 },
+        { "onset": "f", "nucleus": "i", "rhythm": "short", "contour": 0.55 },
+        { "nucleus": "ɔ", "coda": "ʁ",  "rhythm": "short", "contour": 0.50 },
+        { "onset": "t", "nucleus": "e", "rhythm": "long",  "contour": 0.85 }
+      ]
+    }
+  ]
+}

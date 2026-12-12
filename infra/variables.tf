@@ -19,7 +19,7 @@ variable "location" {
 }
 
 variable "domain" {
-  description = "Hostname for the app, e.g. glyph.audiet.dev. Caddy gets a TLS cert for this."
+  description = "Hostname for the app, e.g. gravir-glyph.audiet.dev. Caddy gets a TLS cert for this."
   type        = string
 }
 
