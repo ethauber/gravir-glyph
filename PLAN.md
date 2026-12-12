@@ -49,7 +49,7 @@ Each day has one **ascent**: a short audio clip spoken like French whose pronunc
 
 ## 3. Data Model (Postgres 17)
 
-Managed via numbered SQL files in `api/Migrations/` applied in a transaction at startup (`schema_migrations` table).
+Managed via numbered SQL files in `api/migrations/` applied in a transaction at startup (`schema_migrations` table).
 
 - `puzzles (number PK, publish_date UNIQUE, heard, answer, accepted text[], clip_id, glyph_set_version, scoring_version, created_at, updated_at)`
 - `puzzle_slots (puzzle_number FK, idx, onset, nucleus, coda, rhythm, contour, PK(puzzle_number, idx))`
