@@ -10,9 +10,12 @@ import {
   type VowelGlyph,
 } from "./api/client";
 import { AudioPlayer } from "./audio/audio-player";
+import { HowToPlayModal } from "./components/how-to-play-modal";
 import { NeumeStrip } from "./components/neume-strip";
 import { computeAltitude } from "./game/altitude";
 import { ConsonantSvg, VowelSvg } from "./glyphs/glyph-svg";
+
+const HOWTO_STORAGE_KEY = "gg_howto_seen_v1";
 
 type PartKey = "onset" | "nucleus" | "coda";
 
@@ -30,9 +33,17 @@ export function App() {
   const [slots, setSlots] = useState<SlotInput[]>([]);
   const [active, setActive] = useState<{ idx: number; part: PartKey }>({ idx: 0, part: "onset" });
   const [glyphHistory, setGlyphHistory] = useState<SlotFeedback[][]>([]);
+  const [scoredGlyphCount, setScoredGlyphCount] = useState<number | null>(null);
   const [glyphError, setGlyphError] = useState<string | null>(null);
   const [decoderOpen, setDecoderOpen] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
+  const [showHowTo, setShowHowTo] = useState(() => {
+    try {
+      return !localStorage.getItem(HOWTO_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+  });
 
   const [answerText, setAnswerText] = useState("");
   const [answerHistory, setAnswerHistory] = useState<AnswerResponse[]>([]);
@@ -68,10 +79,22 @@ export function App() {
   const maxGlyphSubs = Number(puzzle?.maxGlyphSubmissions ?? 6);
   const latestFeedback = glyphHistory.length > 0 ? glyphHistory[glyphHistory.length - 1] : null;
 
-  // Client-side altitude preview (M1; becomes server-authoritative in M2)
+  const closeHowTo = () => {
+    setShowHowTo(false);
+    try {
+      localStorage.setItem(HOWTO_STORAGE_KEY, "1");
+    } catch {
+      // Ignore storage failures
+    }
+  };
+
+  // Client-side progressive altitude (M1; becomes server-authoritative in M2).
+  // Freezes pre-summit glyph checks once solved so post-summit decoder practice won't change score.
+  const scoredGlyphHistory =
+    scoredGlyphCount === null ? glyphHistory : glyphHistory.slice(0, scoredGlyphCount);
   const altitude = useMemo(
-    () => (puzzle ? computeAltitude(Number(puzzle.slotCount), glyphHistory, answerHistory) : 0),
-    [puzzle, glyphHistory, answerHistory]
+    () => (puzzle ? computeAltitude(Number(puzzle.slotCount), scoredGlyphHistory, answerHistory) : 0),
+    [puzzle, scoredGlyphHistory, answerHistory]
   );
 
   const setPartValue = (value: string | null) => {
@@ -97,7 +120,8 @@ export function App() {
   };
 
   const handleGlyphSubmit = async () => {
-    if (!puzzle || solvedResponse || glyphHistory.length >= maxGlyphSubs) return;
+    if (!puzzle) return;
+    if (!solvedResponse && glyphHistory.length >= maxGlyphSubs) return;
     setGlyphError(null);
     setSubmitting(true);
     try {
@@ -117,6 +141,9 @@ export function App() {
     setSubmitting(true);
     try {
       const res = await api.submitAnswer(answerText.trim());
+      if (res.solved && scoredGlyphCount === null) {
+        setScoredGlyphCount(glyphHistory.length);
+      }
       setAnswerHistory((prev) => [...prev, res]);
       setAnswerText("");
     } catch (err: unknown) {
@@ -154,9 +181,22 @@ export function App() {
 
   return (
     <main className="shell">
+      <HowToPlayModal open={showHowTo} onClose={closeHowTo} />
+
       <header className="topbar">
         <div>
-          <h1>gravir-glyph</h1>
+          <div className="title-row">
+            <h1>gravir-glyph</h1>
+            <button
+              type="button"
+              className="btn-help"
+              onClick={() => setShowHowTo(true)}
+              aria-label="How to play"
+              title="How to play"
+            >
+              ?
+            </button>
+          </div>
           <p className="subtitle">
             Ascent #{puzzle.number} · {puzzle.date}
           </p>
@@ -391,10 +431,12 @@ export function App() {
               <button
                 type="button"
                 className="btn-primary"
-                disabled={submitting || !!solvedResponse || glyphHistory.length >= maxGlyphSubs}
+                disabled={submitting || (!solvedResponse && glyphHistory.length >= maxGlyphSubs)}
                 onClick={handleGlyphSubmit}
               >
-                Check sounds ({glyphHistory.length}/{maxGlyphSubs})
+                {solvedResponse
+                  ? "Check sounds (practice)"
+                  : `Check sounds (${glyphHistory.length}/${maxGlyphSubs})`}
               </button>
               <span className="muted small">Green = exact · Amber = similar sound · Gray = miss</span>
             </div>
