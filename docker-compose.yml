@@ -24,8 +24,10 @@ services:
       ConnectionStrings__Db: "Host=db;Database=gravir_glyph;Username=gravir_glyph;Password=${POSTGRES_PASSWORD:-devpassword}"
       SessionKey: ${SESSION_KEY:-devsessionkey}
       PUZZLES_PATH: /srv/content/puzzles.json
+      AUDIO_DIR: /srv/audio
     volumes:
       - ${CONTENT_DIR:-./content}:/srv/content:ro
+      - ${CONTENT_DIR:-./content}/audio:/srv/audio:ro
     depends_on:
       db:
         condition: service_healthy

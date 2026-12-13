@@ -1,3 +1,4 @@
+using GravirGlyph.Api.Db;
 using GravirGlyph.Api.Glyphs;
 using GravirGlyph.Api.Players;
 using GravirGlyph.Api.Puzzles;
@@ -277,5 +278,164 @@ public class PlayerAuthTests
         Assert.Equal("Alpiniste 42", clean);
         Assert.False(PlayerAuth.TryNormalizeDisplayName("   ", out _));
         Assert.False(PlayerAuth.TryNormalizeDisplayName(new string('a', 25), out _));
+    }
+}
+
+public class GameRepoBehaviorTests
+{
+    private static GlyphSet LoadRepoGlyphSet()
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "glyphs", "glyph-set.json"));
+        return GlyphSet.LoadFromFile(path);
+    }
+
+    private static (InMemoryGameRepo Repo, string TempFile) CreateRepo()
+    {
+        var tmp = Path.GetTempFileName();
+        File.WriteAllText(tmp, """
+            {
+              "glyphSetVersion": 1,
+              "scoringVersion": 1,
+              "puzzles": [
+                {
+                  "number": 1,
+                  "publishDate": "2026-12-11",
+                  "heard": "Qu'eau fit, hors thé ?",
+                  "answer": "Coffee or tea?",
+                  "accepted": ["coffee or tea"],
+                  "clipId": "clip1",
+                  "slots": [
+                    { "onset": "k", "nucleus": "o", "rhythm": "long", "contour": 0.45 },
+                    { "onset": "f", "nucleus": "i", "rhythm": "short", "contour": 0.55 }
+                  ]
+                },
+                {
+                  "number": 2,
+                  "publishDate": "2026-12-12",
+                  "heard": "Deux chats d'eau.",
+                  "answer": "The shadow",
+                  "accepted": ["the shadow"],
+                  "clipId": "clip2",
+                  "slots": [
+                    { "onset": "d", "nucleus": "ə", "rhythm": "short", "contour": 0.40 },
+                    { "onset": "ʃ", "nucleus": "a", "rhythm": "long", "contour": 0.75 }
+                  ]
+                }
+              ]
+            }
+            """);
+        return (new InMemoryGameRepo(new PuzzleStore(tmp, LoadRepoGlyphSet())), tmp);
+    }
+
+    [Fact]
+    public async Task EnforcesRevealRuleAndTracksRecoveryAndLeaderboard()
+    {
+        var (repo, tmp) = CreateRepo();
+        try
+        {
+            var today = new DateOnly(2026, 12, 12);
+            var p1 = await repo.GetPuzzleByNumberAsync(1, today, allowFuture: false);
+            var p2 = await repo.GetPuzzleByNumberAsync(2, today, allowFuture: false);
+            Assert.NotNull(p1);
+            Assert.NotNull(p2);
+
+            // Reveal rule: yesterday (#1) is revealed; today (#2) returns null (404)
+            Assert.NotNull(await repo.GetArchiveRevealAsync(1, today, null));
+            Assert.Null(await repo.GetArchiveRevealAsync(2, today, null));
+
+            // Player plays yesterday + today, sets name, issues recovery code, restores
+            var player = await repo.EnsurePlayerAsync(null);
+            var (nameOk, _) = await repo.SetDisplayNameAsync(player.Id, "Alpiniste");
+            Assert.True(nameOk);
+
+            var code = await repo.IssueRecoveryCodeAsync(player.Id);
+            var restored = await repo.RestorePlayerByRecoveryCodeAsync(code);
+            Assert.Equal(player.Id, restored);
+
+            // Duplicate display name rejected case-insensitively
+            var other = await repo.EnsurePlayerAsync(null);
+            var (dupOk, dupErr) = await repo.SetDisplayNameAsync(other.Id, "alpiniste");
+            Assert.False(dupOk);
+            Assert.Contains("taken", dupErr, StringComparison.OrdinalIgnoreCase);
+
+            // Solve both days -> 2-day streak, 2000m total, on leaderboard
+            var ans1 = await repo.SubmitAnswerAsync(player.Id, p1!, "Coffee or tea?");
+            Assert.True(ans1.Solved);
+            Assert.Equal(1000, ans1.Altitude);
+
+            var ans2 = await repo.SubmitAnswerAsync(player.Id, p2!, "The shadow");
+            Assert.True(ans2.Solved);
+            Assert.Equal(1000, ans2.Altitude);
+
+            var me = await repo.GetMeProfileAsync(player.Id, today);
+            Assert.Equal("Alpiniste", me.DisplayName);
+            Assert.Equal(2, me.CurrentStreak);
+            Assert.Equal(2, me.BestStreak);
+            Assert.Equal(2000, me.TotalElevation);
+            Assert.Equal(2, me.SummitCount);
+
+            // History reveals yesterday (#1) but hides today (#2)
+            var history = await repo.GetHistoryAsync(player.Id, today, null, 30);
+            Assert.Equal(2, history.Entries.Count);
+            var todayEntry = history.Entries.Single(e => e.Number == 2);
+            var pastEntry = history.Entries.Single(e => e.Number == 1);
+            Assert.Null(todayEntry.Answer);
+            Assert.Equal("Coffee or tea?", pastEntry.Answer);
+
+            // Leaderboard includes caller at rank 1
+            var board = await repo.GetLeaderboardAsync(2, player.Id);
+            Assert.Single(board.Top);
+            Assert.Equal("Alpiniste", board.Top[0].DisplayName);
+            Assert.Equal(1, board.Caller?.Rank);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task GiveUpPreservesGlyphAltitudeAndRevealsAnswer()
+    {
+        var (repo, tmp) = CreateRepo();
+        try
+        {
+            var glyphSet = LoadRepoGlyphSet();
+            var today = new DateOnly(2026, 12, 12);
+            var p2 = (await repo.GetPuzzleByNumberAsync(2, today, allowFuture: false))!;
+            var player = await repo.EnsurePlayerAsync(null);
+
+            var g = await repo.SubmitGlyphsAsync(player.Id, p2, [new SlotInput("d", "ə", null), new SlotInput(null, "i", null)], glyphSet);
+            Assert.Equal(200, g.Altitude);
+
+            var gaveUp = await repo.GiveUpAsync(player.Id, p2);
+            Assert.Equal(200, gaveUp.Altitude);
+            Assert.Equal("The shadow", gaveUp.Answer);
+
+            var snap = await repo.GetSessionSnapshotAsync(player.Id, p2);
+            Assert.True(snap.GaveUp);
+            Assert.False(snap.Summited);
+            Assert.Equal(200, snap.Altitude);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void ComputesStreaksAccurately()
+    {
+        var today = new DateOnly(2026, 12, 12);
+        var (cur, best) = PostgresGameRepo.ComputeStreaks([
+            new DateOnly(2026, 12, 12),
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            new DateOnly(2026, 12, 8),
+            new DateOnly(2026, 12, 7),
+        ], today);
+
+        Assert.Equal(2, cur);
+        Assert.Equal(3, best);
     }
 }

@@ -26,7 +26,7 @@ down:
 publish:
 	@test -n "$(HOST)" || (echo "Set HOST=<ip-or-domain>" >&2; exit 1)
 	rsync -avz -e "$(SSH_CMD)" --delete content/audio/ root@$(HOST):/opt/app/data/content/audio/
-	rsync -avz -e "$(SSH_CMD)" content/puzzles.json root@$(HOST):/opt/app/data/content/puzzles.json
+	$(SSH_CMD) root@$(HOST) 'cd /opt/app/src && docker compose --env-file /opt/app/.env run --rm -T api import -' < content/puzzles.json
 
 # Usage: make deploy HOST=gravir-glyph.audiet.dev
 deploy:
