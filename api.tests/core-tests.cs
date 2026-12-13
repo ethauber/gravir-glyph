@@ -1,5 +1,7 @@
 using GravirGlyph.Api.Glyphs;
+using GravirGlyph.Api.Players;
 using GravirGlyph.Api.Puzzles;
+using GravirGlyph.Api.Scoring;
 using Xunit;
 
 namespace GravirGlyph.Api.Tests;
@@ -190,5 +192,90 @@ public class DateWindowTests
         Assert.Equal(new DateOnly(2026, 12, 12), DateWindow.ResolveClientDate("2020-01-01", utcNow));
         Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate(null, utcNow));
         Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate("not-a-date", utcNow));
+    }
+}
+
+public class AltitudeCalculatorTests
+{
+    private static SlotFeedback Slot(int idx, bool solved) =>
+        new(idx, solved ? "exact" : "wrong", solved ? "exact" : "wrong", null, solved, solved ? "ko" : null);
+
+    private static AnswerEvaluation Eval(bool solved, params (string word, string status)[] words) =>
+        new(solved, words.Select(w => new WordFeedback(w.word, w.status)).ToList(), 3);
+
+    [Fact]
+    public void GivesFull1000OnImmediateSummitWithZeroGlyphChecks()
+    {
+        var alt = AltitudeCalculator.Compute(4, [], [Eval(true, ("coffee", "exact"), ("or", "exact"), ("tea", "exact"))]);
+        Assert.Equal(1000, alt);
+    }
+
+    [Fact]
+    public void ClimbsProgressivelyAndNeverDecreases()
+    {
+        var g1 = Eval(false, ("coffee", "exact"), ("or", "exact"), ("sea", "absent"));
+        var g2 = Eval(false, ("tea", "present"), ("coffee", "present"), ("or", "present"));
+        var g3 = Eval(true, ("coffee", "exact"), ("or", "exact"), ("tea", "exact"));
+
+        var a1 = AltitudeCalculator.Compute(4, [], [g1]);
+        var a2 = AltitudeCalculator.Compute(4, [], [g1, g2]);
+        var a3 = AltitudeCalculator.Compute(4, [], [g1, g2, g3]);
+
+        Assert.Equal(400, a1);
+        Assert.Equal(400, a2);
+        Assert.Equal(833, a3);
+    }
+
+    [Fact]
+    public void FloorsGlyphDecayAt40PercentForUnlimitedChecks()
+    {
+        var empty = new[] { Slot(0, false), Slot(1, false), Slot(2, false), Slot(3, false) };
+        var many = Enumerable.Repeat<IReadOnlyList<SlotFeedback>>(empty, 12).ToList();
+
+        Assert.Equal(760, AltitudeCalculator.Compute(4, many, [Eval(true)]));
+        many.Add([Slot(0, true), Slot(1, false), Slot(2, false), Slot(3, false)]);
+        Assert.Equal(40, AltitudeCalculator.Compute(4, many, []));
+    }
+}
+
+public class PlayerAuthTests
+{
+    [Fact]
+    public void SignsAndVerifiesCookieAndRejectsTampering()
+    {
+        var id = Guid.NewGuid();
+        var key = "super-secret-session-key-for-tests";
+        var signed = PlayerAuth.SignCookieValue(id, key);
+
+        Assert.True(PlayerAuth.TryVerifyCookieValue(signed, key, out var verified));
+        Assert.Equal(id, verified);
+
+        Assert.False(PlayerAuth.TryVerifyCookieValue(signed + "x", key, out _));
+        Assert.False(PlayerAuth.TryVerifyCookieValue(signed, "wrong-key", out _));
+        Assert.False(PlayerAuth.TryVerifyCookieValue("not-a-cookie", key, out _));
+    }
+
+    [Fact]
+    public void GeneratesHighEntropyRecoveryCodeWithTypoTolerantHashing()
+    {
+        var code1 = PlayerAuth.GenerateRecoveryCode();
+        var code2 = PlayerAuth.GenerateRecoveryCode();
+
+        Assert.NotEqual(code1, code2);
+        Assert.Equal(30, code1.Length); // 26 base32 chars + 4 hyphens
+
+        var hashA = PlayerAuth.HashRecoveryCode(code1);
+        var hashB = PlayerAuth.HashRecoveryCode(code1.ToLowerInvariant().Replace("-", " "));
+        Assert.Equal(32, hashA.Length);
+        Assert.Equal(hashA, hashB);
+    }
+
+    [Fact]
+    public void ValidatesDisplayNames()
+    {
+        Assert.True(PlayerAuth.TryNormalizeDisplayName("  Alpiniste 42 ", out var clean));
+        Assert.Equal("Alpiniste 42", clean);
+        Assert.False(PlayerAuth.TryNormalizeDisplayName("   ", out _));
+        Assert.False(PlayerAuth.TryNormalizeDisplayName(new string('a', 25), out _));
     }
 }
