@@ -50,8 +50,8 @@ export function HowToPlayModal({ open, onClose }: HowToPlayModalProps) {
             altitude immediately.
           </li>
           <li>
-            <strong>Stuck?</strong> Open the optional <strong>Sound Decoder</strong> below to spell out
-            syllable sounds for clues.
+            <strong>Stuck?</strong> Use the optional <strong>Sound Decoder</strong> below to spell out
+            syllable sounds for clues — unlimited checks.
           </li>
         </ul>
 
