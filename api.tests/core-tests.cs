@@ -121,6 +121,12 @@ public class PuzzleStoreTests
             Assert.Equal(2, store.GetForDate(new DateOnly(2026, 12, 13))!.Number);
             // Any future date still resolves cleanly via cyclic fallback
             Assert.NotNull(store.GetForDate(new DateOnly(2027, 1, 1)));
+
+            // Playtest mode exposes all puzzles; strict daily hides future dates
+            Assert.Equal(2, store.GetAvailable(new DateOnly(2026, 12, 12), allowFuture: true).Count);
+            Assert.Single(store.GetAvailable(new DateOnly(2026, 12, 12), allowFuture: false));
+            Assert.NotNull(store.GetByNumber(2, new DateOnly(2026, 12, 12), allowFuture: true));
+            Assert.Null(store.GetByNumber(2, new DateOnly(2026, 12, 12), allowFuture: false));
         }
         finally
         {

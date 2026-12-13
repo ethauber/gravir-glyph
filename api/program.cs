@@ -89,41 +89,27 @@ if (app.Environment.IsDevelopment())
 static DateOnly TodayUtc() => DateOnly.FromDateTime(DateTime.UtcNow);
 static string ClientIp(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
-app.MapGet("/api/health", (PuzzleStore store) =>
-    TypedResults.Ok(new HealthResponse("ok", store.Count)))
-    .WithName("GetHealth");
+var allowFuturePuzzles = !string.Equals(
+    builder.Configuration["STRICT_DAILY_ONLY"],
+    "true",
+    StringComparison.OrdinalIgnoreCase);
 
-app.MapGet("/api/glyphs/set", (GlyphSet set) =>
-    TypedResults.Ok(set.Data))
-    .WithName("GetGlyphSet");
-
-app.MapGet("/api/puzzle/today", Results<Ok<TodayPuzzleResponse>, ProblemHttpResult> (PuzzleStore store) =>
-{
-    var today = TodayUtc();
-    var puzzle = store.GetForDate(today);
-    if (puzzle is null)
-        return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
-
-    return TypedResults.Ok(new TodayPuzzleResponse(
+static TodayPuzzleResponse ToPuzzleResponse(PuzzleRecord puzzle, DateOnly? overrideDate = null) =>
+    new(
         puzzle.Number,
-        today.ToString("yyyy-MM-dd"),
+        (overrideDate ?? puzzle.PublishDate).ToString("yyyy-MM-dd"),
         $"/audio/{puzzle.ClipId}.m4a",
         puzzle.Slots.Count,
         puzzle.Slots.Select(s => s.Rhythm).ToList(),
         puzzle.Slots.Select(s => s.Contour).ToList(),
         MaxGlyphSubmissions: 6
-    ));
-}).WithName("GetTodayPuzzle");
+    );
 
-app.MapPost("/api/glyphs", Results<Ok<GlyphSubmissionResponse>, BadRequest<string>, ProblemHttpResult> (
+static Results<Ok<GlyphSubmissionResponse>, BadRequest<string>> EvaluateGlyphsFor(
+    PuzzleRecord puzzle,
     GlyphSubmissionRequest req,
-    PuzzleStore store,
-    GlyphSet set) =>
+    GlyphSet set)
 {
-    var puzzle = store.GetForDate(TodayUtc());
-    if (puzzle is null)
-        return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
-
     if (req.Slots is null || req.Slots.Count != puzzle.Slots.Count)
         return TypedResults.BadRequest($"Expected {puzzle.Slots.Count} slots.");
 
@@ -136,16 +122,12 @@ app.MapPost("/api/glyphs", Results<Ok<GlyphSubmissionResponse>, BadRequest<strin
     }
 
     return TypedResults.Ok(new GlyphSubmissionResponse(feedback, feedback.All(f => f.Solved)));
-}).WithName("SubmitGlyphs");
+}
 
-app.MapPost("/api/answer", Results<Ok<AnswerResponse>, BadRequest<string>, ProblemHttpResult> (
-    AnswerRequest req,
-    PuzzleStore store) =>
+static Results<Ok<AnswerResponse>, BadRequest<string>> EvaluateAnswerFor(
+    PuzzleRecord puzzle,
+    AnswerRequest req)
 {
-    var puzzle = store.GetForDate(TodayUtc());
-    if (puzzle is null)
-        return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
-
     if (string.IsNullOrWhiteSpace(req.Text) || req.Text.Length > 120)
         return TypedResults.BadRequest("Answer must be 1-120 characters.");
 
@@ -157,6 +139,101 @@ app.MapPost("/api/answer", Results<Ok<AnswerResponse>, BadRequest<string>, Probl
         eval.Solved ? puzzle.Heard : null,
         eval.Solved ? puzzle.Answer : null
     ));
+}
+
+app.MapGet("/api/health", (PuzzleStore store) =>
+    TypedResults.Ok(new HealthResponse("ok", store.Count)))
+    .WithName("GetHealth");
+
+app.MapGet("/api/glyphs/set", (GlyphSet set) =>
+    TypedResults.Ok(set.Data))
+    .WithName("GetGlyphSet");
+
+app.MapGet("/api/puzzles", (PuzzleStore store) =>
+    TypedResults.Ok(
+        store.GetAvailable(TodayUtc(), allowFuturePuzzles)
+            .Select(p => new PuzzleSummary(p.Number, p.PublishDate.ToString("yyyy-MM-dd")))
+            .ToList()
+    )).WithName("ListPuzzles");
+
+app.MapGet("/api/puzzles/{number:int}", Results<Ok<TodayPuzzleResponse>, NotFound> (int number, PuzzleStore store) =>
+{
+    var puzzle = store.GetByNumber(number, TodayUtc(), allowFuturePuzzles);
+    return puzzle is null ? TypedResults.NotFound() : TypedResults.Ok(ToPuzzleResponse(puzzle));
+}).WithName("GetPuzzleByNumber");
+
+app.MapGet("/api/puzzle/today", Results<Ok<TodayPuzzleResponse>, ProblemHttpResult> (PuzzleStore store) =>
+{
+    var today = TodayUtc();
+    var puzzle = store.GetForDate(today);
+    if (puzzle is null)
+        return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    return TypedResults.Ok(ToPuzzleResponse(puzzle, today));
+}).WithName("GetTodayPuzzle");
+
+app.MapPost("/api/puzzles/{number:int}/glyphs", Results<Ok<GlyphSubmissionResponse>, BadRequest<string>, NotFound> (
+    int number,
+    GlyphSubmissionRequest req,
+    PuzzleStore store,
+    GlyphSet set) =>
+{
+    var puzzle = store.GetByNumber(number, TodayUtc(), allowFuturePuzzles);
+    if (puzzle is null) return TypedResults.NotFound();
+    return EvaluateGlyphsFor(puzzle, req, set).Result switch
+    {
+        Ok<GlyphSubmissionResponse> ok => ok,
+        BadRequest<string> bad => bad,
+        _ => TypedResults.BadRequest("Invalid submission.")
+    };
+}).WithName("SubmitGlyphsByNumber");
+
+app.MapPost("/api/glyphs", Results<Ok<GlyphSubmissionResponse>, BadRequest<string>, ProblemHttpResult> (
+    GlyphSubmissionRequest req,
+    PuzzleStore store,
+    GlyphSet set) =>
+{
+    var puzzle = store.GetForDate(TodayUtc());
+    if (puzzle is null)
+        return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    return EvaluateGlyphsFor(puzzle, req, set).Result switch
+    {
+        Ok<GlyphSubmissionResponse> ok => ok,
+        BadRequest<string> bad => bad,
+        _ => TypedResults.BadRequest("Invalid submission.")
+    };
+}).WithName("SubmitGlyphs");
+
+app.MapPost("/api/puzzles/{number:int}/answer", Results<Ok<AnswerResponse>, BadRequest<string>, NotFound> (
+    int number,
+    AnswerRequest req,
+    PuzzleStore store) =>
+{
+    var puzzle = store.GetByNumber(number, TodayUtc(), allowFuturePuzzles);
+    if (puzzle is null) return TypedResults.NotFound();
+    return EvaluateAnswerFor(puzzle, req).Result switch
+    {
+        Ok<AnswerResponse> ok => ok,
+        BadRequest<string> bad => bad,
+        _ => TypedResults.BadRequest("Invalid answer.")
+    };
+}).RequireRateLimiting("answer").WithName("SubmitAnswerByNumber");
+
+app.MapPost("/api/answer", Results<Ok<AnswerResponse>, BadRequest<string>, ProblemHttpResult> (
+    AnswerRequest req,
+    PuzzleStore store) =>
+{
+    var puzzle = store.GetForDate(TodayUtc());
+    if (puzzle is null)
+        return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    return EvaluateAnswerFor(puzzle, req).Result switch
+    {
+        Ok<AnswerResponse> ok => ok,
+        BadRequest<string> bad => bad,
+        _ => TypedResults.BadRequest("Invalid answer.")
+    };
 }).RequireRateLimiting("answer").WithName("SubmitAnswer");
 
 app.Run();
@@ -173,6 +250,7 @@ static string ResolvePath(string? configured, params string[] candidates)
 }
 
 public sealed record HealthResponse(string Status, int PuzzlesLoaded);
+public sealed record PuzzleSummary(int Number, string Date);
 
 public sealed record TodayPuzzleResponse(
     int Number,

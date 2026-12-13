@@ -70,6 +70,23 @@ public sealed class PuzzleStore
         return list[idx];
     }
 
+    public IReadOnlyList<PuzzleRecord> GetAvailable(DateOnly utcToday, bool allowFuture)
+    {
+        ReloadIfChanged();
+        return allowFuture
+            ? _puzzles
+            : _puzzles.Where(p => p.PublishDate <= utcToday).ToList();
+    }
+
+    public PuzzleRecord? GetByNumber(int number, DateOnly utcToday, bool allowFuture)
+    {
+        ReloadIfChanged();
+        var match = _puzzles.FirstOrDefault(p => p.Number == number);
+        if (match is null) return null;
+        if (!allowFuture && match.PublishDate > utcToday) return null;
+        return match;
+    }
+
     private void ReloadIfChanged()
     {
         if (!File.Exists(_manifestPath)) return;
