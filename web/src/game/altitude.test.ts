@@ -91,4 +91,14 @@ describe("computeAltitude", () => {
     const alt = computeAltitude(4, [], [answer(false), answer(true)]);
     expect(alt).toBe(910); // 400 + 600 * 0.85
   });
+
+  it("caps glyph score decay at the 40% floor for unlimited decoder checks", () => {
+    const emptyAttempt = [slot(0, false), slot(1, false), slot(2, false), slot(3, false)];
+    const manyChecks = Array.from({ length: 12 }, () => emptyAttempt);
+    // Even after 12 decoder checks, solving immediately still earns 400 * 0.4 + 600 = 760 m
+    expect(computeAltitude(4, manyChecks, [answer(true)])).toBe(760);
+    // And matching a slot on check #13 still earns 40% of its 100 m share = 40 m
+    const withMatch = [...manyChecks, [slot(0, true), slot(1, false), slot(2, false), slot(3, false)]];
+    expect(computeAltitude(4, withMatch, [])).toBe(40);
+  });
 });

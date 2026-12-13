@@ -14,7 +14,7 @@ Each day has one **ascent**: a short audio clip spoken like French whose pronunc
 1. **Écoute (Listen):** Play clip + `0.75×` slow mode. Free visual cues:
    - **Rhythm strip:** short/long syllable markers (Morse-style).
    - **Neume line:** pitch contour above the syllable slots.
-2. **Transcription (optional glyph cipher):** Fill each syllable slot (onset consonant, vowel nucleus, optional coda) from a shared glyph palette. Max **6 submissions/day**. Feedback per slot/part: `exact`, `same family` (same place or manner), or `wrong`. Correct slots show their English sound hint.
+2. **Transcription (optional Sound Decoder):** Fill each syllable slot (Start consonant, Vowel, optional End consonant) from a shared glyph palette. Unlimited checks (score decay floors at 40% after 4 checks). Feedback per slot/part: `exact`, `same family` (same place or manner), or `wrong`. Correct slots show their English sound hint.
 3. **Réponse (Answer):** Type the English phrase. Case/punctuation/contraction-normalized + alternate accepted answers. Wordle-style per-word feedback (right place / wrong place / absent).
 
 ### Glyphs (`glyphs/glyph-set.json`)
@@ -22,7 +22,7 @@ Each day has one **ascent**: a short audio clip spoken like French whose pronunc
 - ~16 consonants (Visible Speech SVG strokes: manner = shape, place = orientation, voicing = filled/hollow dot) and ~10 vowels (Chladni pattern: mode `(m,n)` = height/backness, round/square plate = rounding). Generated programmatically from features.
 
 ### Altitude Scoring (0–1000 m, monotonic)
-- **Glyphs (up to 400 m):** Split evenly across slots and parts; credited immediately on match (`×0.8` per submission).
+- **Glyphs (up to 400 m):** Split evenly across slots and parts; credited immediately on match (`×0.8` per submission, floored at `40%` so unlimited decoder checks have bounded impact).
 - **Summit (up to 600 m):** `600 × 0.85^(wrong answers) × hint factors` (Sonogramme `×0.8`, Oscillo `×0.75`; Cadran reveals 1 slot for `0 m`).
 - **Summit credit:** Unclaimed glyph parts are credited at next-submission rate on solve (direct solve with 0 glyph submissions = `1000 m`).
 - Giving up keeps earned glyph metres. Listens are unranked (client-side replay can't be verified).
