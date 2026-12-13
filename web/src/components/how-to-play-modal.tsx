@@ -29,7 +29,10 @@ export function HowToPlayModal({ open, onClose }: HowToPlayModalProps) {
     >
       <div className="modal-card">
         <div className="modal-head">
-          <h2 id="howto-title">How To Play</h2>
+          <div className="title-row">
+            <h2 id="howto-title">How To Play</h2>
+            <span className="sound-badge">🔊 Sound on</span>
+          </div>
           <button type="button" className="modal-close" onClick={onClose} aria-label="Close">
             ✕
           </button>

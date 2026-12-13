@@ -311,10 +311,18 @@ export function App() {
       {/* Step 1: Écoute */}
       <section className="card">
         <div className="section-head">
-          <h2>1. Écoute</h2>
+          <div className="title-row">
+            <h2>1. Écoute</h2>
+            <span className="sound-badge">🔊 Sound on</span>
+          </div>
           <span className="muted">Sounds French. Means English.</span>
         </div>
-        <AudioPlayer key={currentNumber} src={puzzle.clipUrl} rhythm={puzzle.rhythm} />
+        <AudioPlayer
+          key={currentNumber}
+          src={puzzle.clipUrl}
+          rhythm={puzzle.rhythm}
+          hasGuessed={answerHistory.length > 0 || glyphHistory.length > 0}
+        />
       </section>
 
       {/* Step 2: Réponse (Required) */}
