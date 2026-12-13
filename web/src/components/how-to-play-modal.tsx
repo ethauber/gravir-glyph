@@ -42,8 +42,8 @@ export function HowToPlayModal({ open, onClose }: HowToPlayModalProps) {
 
         <ul className="modal-list">
           <li>
-            <strong>Listen:</strong> Play the clip (<code>0.75×</code> slows it down). The curve shows
-            pitch; dots &amp; dashes show syllables.
+            <strong>Listen:</strong> Play the clip (<code>0.75×</code> slows it down). Drag the
+            waveform or tap a syllable marker to scrub any part.
           </li>
           <li>
             <strong>Climb (0 → 1000 m):</strong> Take a first guess to reveal the word count as blank

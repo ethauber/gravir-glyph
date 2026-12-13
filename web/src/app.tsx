@@ -12,7 +12,6 @@ import {
 import { AudioPlayer } from "./audio/audio-player";
 import { playPhonemeSound } from "./audio/phoneme-synth";
 import { HowToPlayModal } from "./components/how-to-play-modal";
-import { NeumeStrip } from "./components/neume-strip";
 import { computeAltitude } from "./game/altitude";
 import { padAttemptWords, revealedWordCount } from "./game/word-progress";
 import { ConsonantSvg, VowelSvg } from "./glyphs/glyph-svg";
@@ -222,8 +221,7 @@ export function App() {
           <h2>1. Écoute</h2>
           <span className="muted">Sounds French. Means English.</span>
         </div>
-        <AudioPlayer src={puzzle.clipUrl} />
-        <NeumeStrip rhythm={puzzle.rhythm} contour={puzzle.contour} />
+        <AudioPlayer src={puzzle.clipUrl} rhythm={puzzle.rhythm} />
       </section>
 
       {/* Step 2: Réponse (Required) */}
