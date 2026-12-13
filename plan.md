@@ -11,9 +11,7 @@ Each day has one **ascent**: a short audio clip spoken like French whose pronunc
 - Example: *« Qu'eau fit, hors thé ? »* `/ko fi ɔʁ te/` → **"Coffee or tea?"**
 
 ### Loop (3 steps)
-1. **Écoute (Listen):** Play clip + `0.75×` slow mode. Free visual cues:
-   - **Rhythm strip:** short/long syllable markers (Morse-style).
-   - **Neume line:** pitch contour above the syllable slots.
+1. **Écoute (Listen):** Play clip + `0.75×` slow mode, backed by a client-decoded scrubbable PCM waveform and clickable `#1..#N` syllable markers.
 2. **Transcription (optional Sound Decoder):** Fill each syllable slot (Start consonant, Vowel, optional End consonant) from a shared glyph palette. Unlimited checks (score decay floors at 40% after 4 checks). Feedback per slot/part: `exact`, `same family` (same place or manner), or `wrong`. Correct slots show their English sound hint.
 3. **Réponse (Answer):** Type the English phrase. Case/punctuation/contraction-normalized + alternate accepted answers. Wordle-style per-word feedback (right place / wrong place / absent).
 
@@ -78,7 +76,7 @@ Managed via numbered SQL files in `api/migrations/` applied in a transaction at 
 | GET | `/api/glyphs/set` | Public glyph set |
 | GET | `/api/puzzle/today` | Clip URL, rhythm, contour, hints catalogue, session state |
 | POST | `/api/listen` | Record listen (stats only) |
-| POST | `/api/glyphs` | Submit slots → per-part feedback + altitude delta (cap 6/day) |
+| POST | `/api/glyphs` | Submit slots → per-part feedback + altitude delta (unlimited; 40% decay floor) |
 | POST | `/api/hint/{name}` | Unlock hint → clip URL (+ slot index for Cadran) |
 | POST | `/api/answer` | `{text}` → per-word feedback, summit on solve |
 | POST | `/api/give-up` | Freeze session, keep earned altitude |

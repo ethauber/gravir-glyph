@@ -3,6 +3,7 @@ import type { components } from "./schema";
 export type GlyphSetData = components["schemas"]["GlyphSetData"];
 export type ConsonantGlyph = components["schemas"]["ConsonantGlyph"];
 export type VowelGlyph = components["schemas"]["VowelGlyph"];
+export type PuzzleSummary = components["schemas"]["PuzzleSummary"];
 export type TodayPuzzle = components["schemas"]["TodayPuzzleResponse"];
 export type SlotInput = components["schemas"]["SlotInput"];
 export type SlotFeedback = components["schemas"]["SlotFeedback"];
@@ -24,14 +25,16 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getGlyphSet: () => requestJson<GlyphSetData>("/api/glyphs/set"),
+  listPuzzles: () => requestJson<PuzzleSummary[]>("/api/puzzles"),
   getTodayPuzzle: () => requestJson<TodayPuzzle>("/api/puzzle/today"),
-  submitGlyphs: (slots: SlotInput[]) =>
-    requestJson<GlyphSubmissionResponse>("/api/glyphs", {
+  getPuzzle: (number: number) => requestJson<TodayPuzzle>(`/api/puzzles/${number}`),
+  submitGlyphsFor: (number: number, slots: SlotInput[]) =>
+    requestJson<GlyphSubmissionResponse>(`/api/puzzles/${number}/glyphs`, {
       method: "POST",
       body: JSON.stringify({ slots }),
     }),
-  submitAnswer: (text: string) =>
-    requestJson<AnswerResponse>("/api/answer", {
+  submitAnswerFor: (number: number, text: string) =>
+    requestJson<AnswerResponse>(`/api/puzzles/${number}/answer`, {
       method: "POST",
       body: JSON.stringify({ text }),
     }),

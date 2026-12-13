@@ -4,6 +4,7 @@ import {
   type AnswerResponse,
   type ConsonantGlyph,
   type GlyphSetData,
+  type PuzzleSummary,
   type SlotFeedback,
   type SlotInput,
   type TodayPuzzle,
@@ -13,6 +14,7 @@ import { AudioPlayer } from "./audio/audio-player";
 import { playPhonemeSound } from "./audio/phoneme-synth";
 import { HowToPlayModal } from "./components/how-to-play-modal";
 import { computeAltitude } from "./game/altitude";
+import { ascentPath, parseAscentNumber } from "./game/ascent-route";
 import { padAttemptWords, revealedWordCount } from "./game/word-progress";
 import { ConsonantSvg, VowelSvg } from "./glyphs/glyph-svg";
 
@@ -28,6 +30,10 @@ const PART_LABEL: Record<PartKey, string> = {
 
 export function App() {
   const [glyphSet, setGlyphSet] = useState<GlyphSetData | null>(null);
+  const [availablePuzzles, setAvailablePuzzles] = useState<PuzzleSummary[]>([]);
+  const [selectedNumber, setSelectedNumber] = useState<number | null>(() =>
+    parseAscentNumber(window.location.pathname)
+  );
   const [puzzle, setPuzzle] = useState<TodayPuzzle | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -51,17 +57,58 @@ export function App() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    Promise.all([api.getGlyphSet(), api.getTodayPuzzle()])
-      .then(([set, today]) => {
+    Promise.all([api.getGlyphSet(), api.listPuzzles()])
+      .then(([set, list]) => {
         setGlyphSet(set);
-        setPuzzle(today);
-        const count = Number(today.slotCount);
-        setSlots(Array.from({ length: count }, () => ({ onset: null, nucleus: null, coda: null })));
+        setAvailablePuzzles(list);
       })
       .catch((err: unknown) => {
-        setLoadError(err instanceof Error ? err.message : "Failed to load today's ascent.");
+        setLoadError(err instanceof Error ? err.message : "Failed to load glyph set.");
       });
   }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setSelectedNumber(parseAscentNumber(window.location.pathname));
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadError(null);
+    const loader = selectedNumber === null ? api.getTodayPuzzle() : api.getPuzzle(selectedNumber);
+    loader
+      .then((loaded) => {
+        if (cancelled) return;
+        setPuzzle(loaded);
+        const count = Number(loaded.slotCount);
+        setSlots(Array.from({ length: count }, () => ({ onset: null, nucleus: null, coda: null })));
+        setActive({ idx: 0, part: "onset" });
+        setGlyphHistory([]);
+        setScoredGlyphCount(null);
+        setGlyphError(null);
+        setAnswerHistory([]);
+        setAnswerText("");
+        setAnswerError(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setLoadError(err instanceof Error ? err.message : "Failed to load ascent.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedNumber]);
+
+  const navigateToAscent = (num: number) => {
+    const nextPath = ascentPath(num);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, "", nextPath);
+    }
+    setSelectedNumber(num);
+  };
 
   const consonantMap = useMemo(() => {
     const m = new Map<string, ConsonantGlyph>();
@@ -128,7 +175,7 @@ export function App() {
     setGlyphError(null);
     setSubmitting(true);
     try {
-      const res = await api.submitGlyphs(slots);
+      const res = await api.submitGlyphsFor(Number(puzzle.number), slots);
       setGlyphHistory((prev) => [...prev, res.slots]);
     } catch (err: unknown) {
       setGlyphError(err instanceof Error ? err.message : "Could not check sounds.");
@@ -139,11 +186,11 @@ export function App() {
 
   const handleAnswerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!answerText.trim() || solvedResponse) return;
+    if (!puzzle || !answerText.trim() || solvedResponse) return;
     setAnswerError(null);
     setSubmitting(true);
     try {
-      const res = await api.submitAnswer(answerText.trim());
+      const res = await api.submitAnswerFor(Number(puzzle.number), answerText.trim());
       if (res.solved && scoredGlyphCount === null) {
         setScoredGlyphCount(glyphHistory.length);
       }
@@ -180,6 +227,14 @@ export function App() {
     );
   }
 
+  const currentNumber = Number(puzzle.number);
+  const currentIdx = availablePuzzles.findIndex((p) => Number(p.number) === currentNumber);
+  const prevPuzzle = currentIdx > 0 ? availablePuzzles[currentIdx - 1] : null;
+  const nextPuzzle =
+    currentIdx >= 0 && currentIdx < availablePuzzles.length - 1
+      ? availablePuzzles[currentIdx + 1]
+      : null;
+
   const isVowelPart = active.part === "nucleus";
 
   return (
@@ -200,9 +255,47 @@ export function App() {
               ?
             </button>
           </div>
-          <p className="subtitle">
-            Ascent #{puzzle.number} · {puzzle.date}
-          </p>
+          <div className="ascent-nav">
+            {availablePuzzles.length > 1 ? (
+              <>
+                <button
+                  type="button"
+                  className="nav-step"
+                  disabled={!prevPuzzle}
+                  onClick={() => prevPuzzle && navigateToAscent(Number(prevPuzzle.number))}
+                  aria-label="Previous ascent"
+                  title="Previous ascent"
+                >
+                  ←
+                </button>
+                <select
+                  className="ascent-select"
+                  aria-label="Select ascent"
+                  value={currentNumber}
+                  onChange={(e) => navigateToAscent(Number(e.target.value))}
+                >
+                  {availablePuzzles.map((p) => (
+                    <option key={String(p.number)} value={Number(p.number)}>
+                      Ascent #{p.number}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="nav-step"
+                  disabled={!nextPuzzle}
+                  onClick={() => nextPuzzle && navigateToAscent(Number(nextPuzzle.number))}
+                  aria-label="Next ascent"
+                  title="Next ascent"
+                >
+                  →
+                </button>
+              </>
+            ) : (
+              <span className="subtitle">Ascent #{puzzle.number}</span>
+            )}
+            <span className="subtitle">· {puzzle.date}</span>
+          </div>
         </div>
         <div className="altitude-box" aria-label={`Altitude ${altitude} metres`}>
           <div className="altitude-val">
@@ -221,7 +314,7 @@ export function App() {
           <h2>1. Écoute</h2>
           <span className="muted">Sounds French. Means English.</span>
         </div>
-        <AudioPlayer src={puzzle.clipUrl} rhythm={puzzle.rhythm} />
+        <AudioPlayer key={currentNumber} src={puzzle.clipUrl} rhythm={puzzle.rhythm} />
       </section>
 
       {/* Step 2: Réponse (Required) */}
@@ -237,11 +330,24 @@ export function App() {
 
         {solvedResponse ? (
           <div className="summit-banner">
-            <div className="summit-title">▲ Summit reached — {altitude} m</div>
-            <p className="summit-heard">
-              Heard: <em>« {solvedResponse.heard} »</em>
-            </p>
-            <p className="summit-answer">Answer: {solvedResponse.answer}</p>
+            <div className="summit-head">
+              <div>
+                <div className="summit-title">▲ Summit reached — {altitude} m</div>
+                <p className="summit-heard">
+                  Heard: <em>« {solvedResponse.heard} »</em>
+                </p>
+                <p className="summit-answer">Answer: {solvedResponse.answer}</p>
+              </div>
+              {nextPuzzle && (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => navigateToAscent(Number(nextPuzzle.number))}
+                >
+                  Ascent #{nextPuzzle.number} →
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <form className="answer-form" onSubmit={handleAnswerSubmit}>

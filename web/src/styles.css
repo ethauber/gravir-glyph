@@ -46,6 +46,41 @@ body {
   gap: 8px;
 }
 
+.ascent-nav {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nav-step {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 0.8rem;
+  min-height: 28px;
+}
+
+.nav-step:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.ascent-select {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 0.82rem;
+  min-height: 28px;
+  cursor: pointer;
+}
+
 .btn-help {
   width: 24px;
   height: 24px;
@@ -597,6 +632,14 @@ input:focus-visible {
   border: 1px solid var(--exact);
   border-radius: 10px;
   padding: 14px;
+}
+
+.summit-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
 }
 
 .summit-title {
