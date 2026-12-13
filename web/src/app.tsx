@@ -3,7 +3,9 @@ import {
   api,
   type AnswerResponse,
   type ConsonantGlyph,
+  type GiveUpResponse,
   type GlyphSetData,
+  type PlayerProfile,
   type PuzzleSummary,
   type SlotFeedback,
   type SlotInput,
@@ -13,7 +15,8 @@ import {
 import { AudioPlayer } from "./audio/audio-player";
 import { playPhonemeSound } from "./audio/phoneme-synth";
 import { HowToPlayModal } from "./components/how-to-play-modal";
-import { computeAltitude } from "./game/altitude";
+import { LeaderboardModal } from "./components/leaderboard-modal";
+import { LogbookModal } from "./components/logbook-modal";
 import { ascentPath, parseAscentNumber } from "./game/ascent-route";
 import { padAttemptWords, revealedWordCount } from "./game/word-progress";
 import { ConsonantSvg, VowelSvg } from "./glyphs/glyph-svg";
@@ -29,20 +32,32 @@ const PART_LABEL: Record<PartKey, string> = {
 };
 
 export function App() {
+  const [player, setPlayer] = useState<PlayerProfile | null>(null);
   const [glyphSet, setGlyphSet] = useState<GlyphSetData | null>(null);
   const [availablePuzzles, setAvailablePuzzles] = useState<PuzzleSummary[]>([]);
   const [selectedNumber, setSelectedNumber] = useState<number | null>(() =>
     parseAscentNumber(window.location.pathname)
   );
+  const [reloadTick, setReloadTick] = useState(0);
   const [puzzle, setPuzzle] = useState<TodayPuzzle | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [slots, setSlots] = useState<SlotInput[]>([]);
   const [active, setActive] = useState<{ idx: number; part: PartKey }>({ idx: 0, part: "onset" });
   const [glyphHistory, setGlyphHistory] = useState<SlotFeedback[][]>([]);
-  const [scoredGlyphCount, setScoredGlyphCount] = useState<number | null>(null);
+  const [serverGlyphChecks, setServerGlyphChecks] = useState(0);
   const [glyphError, setGlyphError] = useState<string | null>(null);
   const [tileSoundOn, setTileSoundOn] = useState(true);
+
+  const [altitude, setAltitude] = useState(0);
+  const [answerText, setAnswerText] = useState("");
+  const [answerHistory, setAnswerHistory] = useState<AnswerResponse[]>([]);
+  const [gaveUpReveal, setGaveUpReveal] = useState<GiveUpResponse | null>(null);
+  const [answerError, setAnswerError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [showBoard, setShowBoard] = useState(false);
+  const [showLogbook, setShowLogbook] = useState(false);
   const [showHowTo, setShowHowTo] = useState(() => {
     try {
       return !localStorage.getItem(HOWTO_STORAGE_KEY);
@@ -51,21 +66,17 @@ export function App() {
     }
   });
 
-  const [answerText, setAnswerText] = useState("");
-  const [answerHistory, setAnswerHistory] = useState<AnswerResponse[]>([]);
-  const [answerError, setAnswerError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
   useEffect(() => {
-    Promise.all([api.getGlyphSet(), api.listPuzzles()])
-      .then(([set, list]) => {
+    Promise.all([api.ensurePlayer(), api.getGlyphSet(), api.listPuzzles()])
+      .then(([profile, set, list]) => {
+        setPlayer(profile);
         setGlyphSet(set);
         setAvailablePuzzles(list);
       })
       .catch((err: unknown) => {
-        setLoadError(err instanceof Error ? err.message : "Failed to load glyph set.");
+        setLoadError(err instanceof Error ? err.message : "Failed to initialize game.");
       });
-  }, []);
+  }, [reloadTick]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -87,11 +98,26 @@ export function App() {
         setSlots(Array.from({ length: count }, () => ({ onset: null, nucleus: null, coda: null })));
         setActive({ idx: 0, part: "onset" });
         setGlyphHistory([]);
-        setScoredGlyphCount(null);
         setGlyphError(null);
-        setAnswerHistory([]);
         setAnswerText("");
         setAnswerError(null);
+
+        const sess = loaded.session;
+        if (sess) {
+          setAltitude(Number(sess.altitude));
+          setServerGlyphChecks(Number(sess.glyphChecks));
+          setAnswerHistory(sess.answers);
+          setGaveUpReveal(
+            sess.gaveUp && sess.heard && sess.answer
+              ? { altitude: sess.altitude, heard: sess.heard, answer: sess.answer }
+              : null
+          );
+        } else {
+          setAltitude(0);
+          setServerGlyphChecks(0);
+          setAnswerHistory([]);
+          setGaveUpReveal(null);
+        }
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -100,7 +126,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedNumber]);
+  }, [selectedNumber, reloadTick]);
 
   const navigateToAscent = (num: number) => {
     const nextPath = ascentPath(num);
@@ -123,7 +149,9 @@ export function App() {
   }, [glyphSet]);
 
   const solvedResponse = answerHistory.find((r) => r.solved) ?? null;
+  const sessionEnded = !!solvedResponse || !!gaveUpReveal;
   const latestFeedback = glyphHistory.length > 0 ? glyphHistory[glyphHistory.length - 1] : null;
+  const totalGlyphChecks = serverGlyphChecks;
 
   const closeHowTo = () => {
     setShowHowTo(false);
@@ -134,15 +162,6 @@ export function App() {
     }
   };
 
-  // Client-side progressive altitude (M1; becomes server-authoritative in M2).
-  // Freezes pre-summit glyph checks once solved so post-summit decoder practice won't change score.
-  const scoredGlyphHistory =
-    scoredGlyphCount === null ? glyphHistory : glyphHistory.slice(0, scoredGlyphCount);
-  const altitude = useMemo(
-    () => (puzzle ? computeAltitude(Number(puzzle.slotCount), scoredGlyphHistory, answerHistory) : 0),
-    [puzzle, scoredGlyphHistory, answerHistory]
-  );
-
   const wordCount = useMemo(() => revealedWordCount(answerHistory), [answerHistory]);
 
   const setPartValue = (value: string | null) => {
@@ -152,7 +171,6 @@ export function App() {
     setSlots((prev) =>
       prev.map((s, i) => (i === active.idx ? { ...s, [active.part]: value } : s))
     );
-    // Advance cursor naturally: Start -> Vowel -> next syllable Start
     if (value !== null) {
       if (active.part === "onset") {
         setActive({ idx: active.idx, part: "nucleus" });
@@ -177,6 +195,8 @@ export function App() {
     try {
       const res = await api.submitGlyphsFor(Number(puzzle.number), slots);
       setGlyphHistory((prev) => [...prev, res.slots]);
+      setServerGlyphChecks((n) => n + 1);
+      setAltitude(Number(res.altitude));
     } catch (err: unknown) {
       setGlyphError(err instanceof Error ? err.message : "Could not check sounds.");
     } finally {
@@ -186,18 +206,31 @@ export function App() {
 
   const handleAnswerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!puzzle || !answerText.trim() || solvedResponse) return;
+    if (!puzzle || !answerText.trim() || sessionEnded) return;
     setAnswerError(null);
     setSubmitting(true);
     try {
       const res = await api.submitAnswerFor(Number(puzzle.number), answerText.trim());
-      if (res.solved && scoredGlyphCount === null) {
-        setScoredGlyphCount(glyphHistory.length);
-      }
       setAnswerHistory((prev) => [...prev, res]);
+      setAltitude(Number(res.altitude));
       setAnswerText("");
     } catch (err: unknown) {
       setAnswerError(err instanceof Error ? err.message : "Could not check answer.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGiveUp = async () => {
+    if (!puzzle || sessionEnded) return;
+    setAnswerError(null);
+    setSubmitting(true);
+    try {
+      const res = await api.giveUp(Number(puzzle.number));
+      setGaveUpReveal(res);
+      setAltitude(Number(res.altitude));
+    } catch (err: unknown) {
+      setAnswerError(err instanceof Error ? err.message : "Could not end ascent.");
     } finally {
       setSubmitting(false);
     }
@@ -240,6 +273,19 @@ export function App() {
   return (
     <main className="shell">
       <HowToPlayModal open={showHowTo} onClose={closeHowTo} />
+      <LeaderboardModal
+        open={showBoard}
+        puzzleNumber={currentNumber}
+        currentDisplayName={player?.displayName ?? ""}
+        onDisplayNameChanged={(name) => setPlayer((p) => (p ? { ...p, displayName: name } : p))}
+        onClose={() => setShowBoard(false)}
+      />
+      <LogbookModal
+        open={showLogbook}
+        onRestored={() => setReloadTick((t) => t + 1)}
+        onSelectAscent={navigateToAscent}
+        onClose={() => setShowLogbook(false)}
+      />
 
       <header className="topbar">
         <div>
@@ -253,6 +299,24 @@ export function App() {
               title="How to play"
             >
               ?
+            </button>
+            <button
+              type="button"
+              className="btn-icon"
+              onClick={() => setShowBoard(true)}
+              aria-label="Leaderboard"
+              title="Leaderboard"
+            >
+              🏆
+            </button>
+            <button
+              type="button"
+              className="btn-icon"
+              onClick={() => setShowLogbook(true)}
+              aria-label="Logbook"
+              title="Logbook (Carnet)"
+            >
+              📓
             </button>
           </div>
           <div className="ascent-nav">
@@ -299,7 +363,7 @@ export function App() {
         </div>
         <div className="altitude-box" aria-label={`Altitude ${altitude} metres`}>
           <div className="altitude-val">
-            {solvedResponse ? "▲ " : ""}
+            {solvedResponse ? "▲ " : gaveUpReveal ? "△ " : ""}
             {altitude} m
           </div>
           <div className="altitude-bar">
@@ -321,7 +385,8 @@ export function App() {
           key={currentNumber}
           src={puzzle.clipUrl}
           rhythm={puzzle.rhythm}
-          hasGuessed={answerHistory.length > 0 || glyphHistory.length > 0}
+          hasGuessed={answerHistory.length > 0 || totalGlyphChecks > 0}
+          onListen={() => void api.recordListen(currentNumber)}
         />
       </section>
 
@@ -346,6 +411,32 @@ export function App() {
                 </p>
                 <p className="summit-answer">Answer: {solvedResponse.answer}</p>
               </div>
+              <div className="summit-actions">
+                <button type="button" className="btn-toggle" onClick={() => setShowBoard(true)}>
+                  🏆 Leaderboard
+                </button>
+                {nextPuzzle && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => navigateToAscent(Number(nextPuzzle.number))}
+                  >
+                    Ascent #{nextPuzzle.number} →
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : gaveUpReveal ? (
+          <div className="giveup-banner">
+            <div className="summit-head">
+              <div>
+                <div className="giveup-title">△ Ascent ended — {altitude} m kept</div>
+                <p className="summit-heard">
+                  Heard: <em>« {gaveUpReveal.heard} »</em>
+                </p>
+                <p className="summit-answer">Answer: {gaveUpReveal.answer}</p>
+              </div>
               {nextPuzzle && (
                 <button
                   type="button"
@@ -358,25 +449,34 @@ export function App() {
             </div>
           </div>
         ) : (
-          <form className="answer-form" onSubmit={handleAnswerSubmit}>
-            <input
-              id="answer-input"
-              name="answer"
-              type="text"
-              value={answerText}
-              onChange={(e) => setAnswerText(e.target.value)}
-              placeholder={
-                wordCount
-                  ? `Guess the ${wordCount}-word English phrase…`
-                  : "Take a guess to reveal how many words…"
-              }
-              maxLength={120}
-              autoComplete="off"
-            />
-            <button type="submit" className="btn-primary" disabled={submitting || !answerText.trim()}>
-              Climb
-            </button>
-          </form>
+          <>
+            <form className="answer-form" onSubmit={handleAnswerSubmit}>
+              <input
+                id="answer-input"
+                name="answer"
+                type="text"
+                value={answerText}
+                onChange={(e) => setAnswerText(e.target.value)}
+                placeholder={
+                  wordCount
+                    ? `Guess the ${wordCount}-word English phrase…`
+                    : "Take a guess to reveal how many words…"
+                }
+                maxLength={120}
+                autoComplete="off"
+              />
+              <button type="submit" className="btn-primary" disabled={submitting || !answerText.trim()}>
+                Climb
+              </button>
+            </form>
+            {(answerHistory.length > 0 || totalGlyphChecks > 0) && (
+              <div className="giveup-row">
+                <button type="button" className="btn-link muted-link" disabled={submitting} onClick={handleGiveUp}>
+                  Reveal answer &amp; keep {altitude} m
+                </button>
+              </div>
+            )}
+          </>
         )}
 
         {answerError && <p className="error-inline">{answerError}</p>}
@@ -550,10 +650,10 @@ export function App() {
             disabled={submitting}
             onClick={handleGlyphSubmit}
           >
-            {solvedResponse
+            {sessionEnded
               ? "Check sounds (practice)"
-              : glyphHistory.length > 0
-                ? `Check sounds (${glyphHistory.length} ${glyphHistory.length === 1 ? "check" : "checks"})`
+              : totalGlyphChecks > 0
+                ? `Check sounds (${totalGlyphChecks} ${totalGlyphChecks === 1 ? "check" : "checks"})`
                 : "Check sounds"}
           </button>
           <span className="muted small">Green = exact · Amber = similar sound · Gray = miss</span>

@@ -15,6 +15,7 @@ const answer = (solved: boolean, words: WordFeedback[] = [], targetWordCount = 3
   solved,
   words,
   targetWordCount,
+  altitude: 0,
   heard: solved ? "Qu'eau fit" : null,
   answer: solved ? "Coffee or tea?" : null,
 });
