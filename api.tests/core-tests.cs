@@ -166,3 +166,29 @@ public class PuzzleStoreTests
         }
     }
 }
+
+public class DateWindowTests
+{
+    [Fact]
+    public void AcceptsLocalDateWithinRealEarthTimezones()
+    {
+        // 2026-12-13 02:05 UTC is still 2026-12-12 20:05 in US Central (-06:00)
+        var utcNow = new DateTime(2026, 12, 13, 2, 5, 0, DateTimeKind.Utc);
+        Assert.Equal(new DateOnly(2026, 12, 12), DateWindow.ResolveClientDate("2026-12-12", utcNow));
+        Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate("2026-12-13", utcNow));
+
+        // 2026-12-12 18:00 UTC is already 2026-12-13 in UTC+14
+        var utcEvening = new DateTime(2026, 12, 12, 18, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate("2026-12-13", utcEvening));
+    }
+
+    [Fact]
+    public void ClampsSpoofedDatesAndFallsBackToUtcOnInvalidInput()
+    {
+        var utcNow = new DateTime(2026, 12, 13, 2, 5, 0, DateTimeKind.Utc);
+        Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate("2099-01-01", utcNow));
+        Assert.Equal(new DateOnly(2026, 12, 12), DateWindow.ResolveClientDate("2020-01-01", utcNow));
+        Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate(null, utcNow));
+        Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate("not-a-date", utcNow));
+    }
+}

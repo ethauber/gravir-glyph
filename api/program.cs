@@ -86,7 +86,7 @@ if (app.Environment.IsDevelopment())
     }
 }
 
-static DateOnly TodayUtc() => DateOnly.FromDateTime(DateTime.UtcNow);
+static DateOnly ResolveDay(string? date) => DateWindow.ResolveClientDate(date, DateTime.UtcNow);
 static string ClientIp(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
 var allowFuturePuzzles = !string.Equals(
@@ -149,22 +149,22 @@ app.MapGet("/api/glyphs/set", (GlyphSet set) =>
     TypedResults.Ok(set.Data))
     .WithName("GetGlyphSet");
 
-app.MapGet("/api/puzzles", (PuzzleStore store) =>
+app.MapGet("/api/puzzles", (string? date, PuzzleStore store) =>
     TypedResults.Ok(
-        store.GetAvailable(TodayUtc(), allowFuturePuzzles)
+        store.GetAvailable(ResolveDay(date), allowFuturePuzzles)
             .Select(p => new PuzzleSummary(p.Number, p.PublishDate.ToString("yyyy-MM-dd")))
             .ToList()
     )).WithName("ListPuzzles");
 
-app.MapGet("/api/puzzles/{number:int}", Results<Ok<TodayPuzzleResponse>, NotFound> (int number, PuzzleStore store) =>
+app.MapGet("/api/puzzles/{number:int}", Results<Ok<TodayPuzzleResponse>, NotFound> (int number, string? date, PuzzleStore store) =>
 {
-    var puzzle = store.GetByNumber(number, TodayUtc(), allowFuturePuzzles);
+    var puzzle = store.GetByNumber(number, ResolveDay(date), allowFuturePuzzles);
     return puzzle is null ? TypedResults.NotFound() : TypedResults.Ok(ToPuzzleResponse(puzzle));
 }).WithName("GetPuzzleByNumber");
 
-app.MapGet("/api/puzzle/today", Results<Ok<TodayPuzzleResponse>, ProblemHttpResult> (PuzzleStore store) =>
+app.MapGet("/api/puzzle/today", Results<Ok<TodayPuzzleResponse>, ProblemHttpResult> (string? date, PuzzleStore store) =>
 {
-    var today = TodayUtc();
+    var today = ResolveDay(date);
     var puzzle = store.GetForDate(today);
     if (puzzle is null)
         return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
@@ -174,11 +174,12 @@ app.MapGet("/api/puzzle/today", Results<Ok<TodayPuzzleResponse>, ProblemHttpResu
 
 app.MapPost("/api/puzzles/{number:int}/glyphs", Results<Ok<GlyphSubmissionResponse>, BadRequest<string>, NotFound> (
     int number,
+    string? date,
     GlyphSubmissionRequest req,
     PuzzleStore store,
     GlyphSet set) =>
 {
-    var puzzle = store.GetByNumber(number, TodayUtc(), allowFuturePuzzles);
+    var puzzle = store.GetByNumber(number, ResolveDay(date), allowFuturePuzzles);
     if (puzzle is null) return TypedResults.NotFound();
     return EvaluateGlyphsFor(puzzle, req, set).Result switch
     {
@@ -189,11 +190,12 @@ app.MapPost("/api/puzzles/{number:int}/glyphs", Results<Ok<GlyphSubmissionRespon
 }).WithName("SubmitGlyphsByNumber");
 
 app.MapPost("/api/glyphs", Results<Ok<GlyphSubmissionResponse>, BadRequest<string>, ProblemHttpResult> (
+    string? date,
     GlyphSubmissionRequest req,
     PuzzleStore store,
     GlyphSet set) =>
 {
-    var puzzle = store.GetForDate(TodayUtc());
+    var puzzle = store.GetForDate(ResolveDay(date));
     if (puzzle is null)
         return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
 
@@ -207,10 +209,11 @@ app.MapPost("/api/glyphs", Results<Ok<GlyphSubmissionResponse>, BadRequest<strin
 
 app.MapPost("/api/puzzles/{number:int}/answer", Results<Ok<AnswerResponse>, BadRequest<string>, NotFound> (
     int number,
+    string? date,
     AnswerRequest req,
     PuzzleStore store) =>
 {
-    var puzzle = store.GetByNumber(number, TodayUtc(), allowFuturePuzzles);
+    var puzzle = store.GetByNumber(number, ResolveDay(date), allowFuturePuzzles);
     if (puzzle is null) return TypedResults.NotFound();
     return EvaluateAnswerFor(puzzle, req).Result switch
     {
@@ -221,10 +224,11 @@ app.MapPost("/api/puzzles/{number:int}/answer", Results<Ok<AnswerResponse>, BadR
 }).RequireRateLimiting("answer").WithName("SubmitAnswerByNumber");
 
 app.MapPost("/api/answer", Results<Ok<AnswerResponse>, BadRequest<string>, ProblemHttpResult> (
+    string? date,
     AnswerRequest req,
     PuzzleStore store) =>
 {
-    var puzzle = store.GetForDate(TodayUtc());
+    var puzzle = store.GetForDate(ResolveDay(date));
     if (puzzle is null)
         return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
 

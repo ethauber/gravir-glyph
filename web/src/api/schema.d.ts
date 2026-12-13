@@ -292,7 +292,9 @@ export interface operations {
     };
     ListPuzzles: {
         parameters: {
-            query?: never;
+            query?: {
+                date?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -312,7 +314,9 @@ export interface operations {
     };
     GetPuzzleByNumber: {
         parameters: {
-            query?: never;
+            query?: {
+                date?: string;
+            };
             header?: never;
             path: {
                 number: number;
@@ -341,7 +345,9 @@ export interface operations {
     };
     GetTodayPuzzle: {
         parameters: {
-            query?: never;
+            query?: {
+                date?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -361,7 +367,9 @@ export interface operations {
     };
     SubmitGlyphsByNumber: {
         parameters: {
-            query?: never;
+            query?: {
+                date?: string;
+            };
             header?: never;
             path: {
                 number: number;
@@ -403,7 +411,9 @@ export interface operations {
     };
     SubmitGlyphs: {
         parameters: {
-            query?: never;
+            query?: {
+                date?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -436,7 +446,9 @@ export interface operations {
     };
     SubmitAnswerByNumber: {
         parameters: {
-            query?: never;
+            query?: {
+                date?: string;
+            };
             header?: never;
             path: {
                 number: number;
@@ -478,7 +490,9 @@ export interface operations {
     };
     SubmitAnswer: {
         parameters: {
-            query?: never;
+            query?: {
+                date?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
