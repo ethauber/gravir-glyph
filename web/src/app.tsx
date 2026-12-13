@@ -13,6 +13,7 @@ import { AudioPlayer } from "./audio/audio-player";
 import { HowToPlayModal } from "./components/how-to-play-modal";
 import { NeumeStrip } from "./components/neume-strip";
 import { computeAltitude } from "./game/altitude";
+import { buildWordProgress } from "./game/word-progress";
 import { ConsonantSvg, VowelSvg } from "./glyphs/glyph-svg";
 
 const HOWTO_STORAGE_KEY = "gg_howto_seen_v1";
@@ -94,6 +95,8 @@ export function App() {
     () => (puzzle ? computeAltitude(Number(puzzle.slotCount), scoredGlyphHistory, answerHistory) : 0),
     [puzzle, scoredGlyphHistory, answerHistory]
   );
+
+  const wordProgress = useMemo(() => buildWordProgress(answerHistory), [answerHistory]);
 
   const setPartValue = (value: string | null) => {
     setSlots((prev) =>
@@ -223,8 +226,25 @@ export function App() {
       <section className="card">
         <div className="section-head">
           <h2>2. Réponse</h2>
-          <span className="muted">Guess the English phrase</span>
+          <span className="muted">
+            {wordProgress
+              ? `${wordProgress.wordCount} ${wordProgress.wordCount === 1 ? "word" : "words"}`
+              : "Guess to reveal word count"}
+          </span>
         </div>
+
+        {wordProgress && !solvedResponse && (
+          <div className="word-slots" aria-label={`Phrase has ${wordProgress.wordCount} words`}>
+            {wordProgress.slots.map((slot) => (
+              <span
+                key={slot.index}
+                className={`word-slot ${slot.word ? "word-slot-locked" : "word-slot-blank"}`}
+              >
+                {slot.word ?? `word ${slot.index + 1}`}
+              </span>
+            ))}
+          </div>
+        )}
 
         {solvedResponse ? (
           <div className="summit-banner">
@@ -242,7 +262,11 @@ export function App() {
               type="text"
               value={answerText}
               onChange={(e) => setAnswerText(e.target.value)}
-              placeholder="Type the English phrase you hear…"
+              placeholder={
+                wordProgress
+                  ? `Guess the ${wordProgress.wordCount}-word English phrase…`
+                  : "Take a guess to reveal how many words…"
+              }
               maxLength={120}
               autoComplete="off"
             />

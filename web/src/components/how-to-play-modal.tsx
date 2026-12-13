@@ -46,8 +46,8 @@ export function HowToPlayModal({ open, onClose }: HowToPlayModalProps) {
             pitch; dots &amp; dashes show syllables.
           </li>
           <li>
-            <strong>Climb (0 → 1000 m):</strong> Type the English phrase. Every matched word raises your
-            altitude immediately.
+            <strong>Climb (0 → 1000 m):</strong> Take a first guess to reveal the word count as blank
+            slots. Every matched word raises your altitude immediately.
           </li>
           <li>
             <strong>Stuck?</strong> Use the optional <strong>Sound Decoder</strong> below to spell out

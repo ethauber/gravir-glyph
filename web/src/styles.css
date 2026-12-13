@@ -480,6 +480,33 @@ input:focus-visible {
   border-color: var(--accent);
 }
 
+.word-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.word-slot {
+  min-width: 72px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  text-align: center;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.word-slot-blank {
+  background: var(--bg);
+  border: 1.5px dashed var(--border);
+  color: var(--muted);
+}
+
+.word-slot-locked {
+  background: rgba(47, 158, 102, 0.22);
+  border: 1.5px solid var(--exact);
+  color: #81e6b8;
+}
+
 .word-history {
   display: flex;
   flex-direction: column;
