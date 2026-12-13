@@ -1,3 +1,4 @@
+import { localDateIso } from "../game/ascent-route";
 import type { components } from "./schema";
 
 export type GlyphSetData = components["schemas"]["GlyphSetData"];
@@ -25,16 +26,17 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getGlyphSet: () => requestJson<GlyphSetData>("/api/glyphs/set"),
-  listPuzzles: () => requestJson<PuzzleSummary[]>("/api/puzzles"),
-  getTodayPuzzle: () => requestJson<TodayPuzzle>("/api/puzzle/today"),
-  getPuzzle: (number: number) => requestJson<TodayPuzzle>(`/api/puzzles/${number}`),
+  listPuzzles: () => requestJson<PuzzleSummary[]>(`/api/puzzles?date=${encodeURIComponent(localDateIso())}`),
+  getTodayPuzzle: () => requestJson<TodayPuzzle>(`/api/puzzle/today?date=${encodeURIComponent(localDateIso())}`),
+  getPuzzle: (number: number) =>
+    requestJson<TodayPuzzle>(`/api/puzzles/${number}?date=${encodeURIComponent(localDateIso())}`),
   submitGlyphsFor: (number: number, slots: SlotInput[]) =>
-    requestJson<GlyphSubmissionResponse>(`/api/puzzles/${number}/glyphs`, {
+    requestJson<GlyphSubmissionResponse>(`/api/puzzles/${number}/glyphs?date=${encodeURIComponent(localDateIso())}`, {
       method: "POST",
       body: JSON.stringify({ slots }),
     }),
   submitAnswerFor: (number: number, text: string) =>
-    requestJson<AnswerResponse>(`/api/puzzles/${number}/answer`, {
+    requestJson<AnswerResponse>(`/api/puzzles/${number}/answer?date=${encodeURIComponent(localDateIso())}`, {
       method: "POST",
       body: JSON.stringify({ text }),
     }),
