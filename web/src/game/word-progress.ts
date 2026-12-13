@@ -1,36 +1,31 @@
-import type { AnswerResponse } from "../api/client";
+import type { AnswerResponse, WordFeedback } from "../api/client";
 
-export interface WordSlotState {
-  index: number;
+export interface DisplayWordTile {
   word: string | null;
+  status: "exact" | "present" | "absent" | "blank";
 }
 
-export interface WordProgress {
-  wordCount: number;
-  slots: WordSlotState[];
+/** Returns the revealed target word count after at least one guess, or null before guessing. */
+export function revealedWordCount(answerHistory: AnswerResponse[]): number | null {
+  if (answerHistory.length === 0) return null;
+  const latest = answerHistory[answerHistory.length - 1];
+  return Math.max(1, Number(latest.targetWordCount) || latest.words.length || 1);
 }
 
 /**
- * After the player's first guess, reveals the target word count as blank placeholders
- * and locks in any exact word positions discovered across attempts.
+ * Pads a single guess row with blank placeholder tiles up to targetWordCount
+ * so every row reflects its own evaluation (Wordle-style) without cross-row contradictions.
  */
-export function buildWordProgress(answerHistory: AnswerResponse[]): WordProgress | null {
-  if (answerHistory.length === 0) return null;
-
-  const latest = answerHistory[answerHistory.length - 1];
-  const wordCount = Math.max(1, Number(latest.targetWordCount) || latest.words.length || 1);
-  const slots: WordSlotState[] = Array.from({ length: wordCount }, (_, index) => ({
-    index,
-    word: null,
+export function padAttemptWords(attempt: AnswerResponse): DisplayWordTile[] {
+  const targetCount = Math.max(1, Number(attempt.targetWordCount) || attempt.words.length || 1);
+  const tiles: DisplayWordTile[] = attempt.words.map((w: WordFeedback) => ({
+    word: w.word,
+    status: (w.status === "exact" || w.status === "present" ? w.status : "absent"),
   }));
 
-  for (const attempt of answerHistory) {
-    attempt.words.forEach((w, idx) => {
-      if (idx < wordCount && w.status === "exact") {
-        slots[idx] = { index: idx, word: w.word };
-      }
-    });
+  while (tiles.length < targetCount) {
+    tiles.push({ word: null, status: "blank" });
   }
 
-  return { wordCount, slots };
+  return tiles;
 }
