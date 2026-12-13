@@ -262,20 +262,45 @@ input:focus-visible {
   background: var(--text);
 }
 
-.legend {
+.btn-pill {
   background: var(--surface-2);
-  border-radius: 8px;
-  padding: 10px 12px;
-  font-size: 0.82rem;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+}
+
+.btn-pill.active {
+  color: var(--text);
+  border-color: rgba(99, 179, 237, 0.5);
+}
+
+.legend-subtle {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-size: 0.76rem;
+  color: var(--muted);
+  opacity: 0.85;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.legend-title {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
   color: var(--muted);
 }
 
-.legend p {
-  margin: 0 0 6px;
+.legend-subtle p {
+  margin: 0;
 }
 
-.legend p:last-child {
-  margin-bottom: 0;
+.legend-subtle strong {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .slot-grid {
@@ -420,13 +445,23 @@ input:focus-visible {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 8px 4px;
+  padding: 7px 4px 6px;
   min-height: 62px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 4px;
+}
+
+.tile-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.glyph-tile .glyph-svg {
+  opacity: 0.82;
 }
 
 @media (max-width: 560px) {
@@ -441,14 +476,14 @@ input:focus-visible {
 }
 
 .tile-hint {
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   font-weight: 700;
   color: var(--text);
   line-height: 1.1;
 }
 
 .tile-ipa {
-  font-size: 0.66rem;
+  font-size: 0.64rem;
   color: var(--muted);
   line-height: 1.1;
 }

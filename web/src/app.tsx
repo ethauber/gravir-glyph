@@ -10,6 +10,7 @@ import {
   type VowelGlyph,
 } from "./api/client";
 import { AudioPlayer } from "./audio/audio-player";
+import { playPhonemeSound } from "./audio/phoneme-synth";
 import { HowToPlayModal } from "./components/how-to-play-modal";
 import { NeumeStrip } from "./components/neume-strip";
 import { computeAltitude } from "./game/altitude";
@@ -36,7 +37,7 @@ export function App() {
   const [glyphHistory, setGlyphHistory] = useState<SlotFeedback[][]>([]);
   const [scoredGlyphCount, setScoredGlyphCount] = useState<number | null>(null);
   const [glyphError, setGlyphError] = useState<string | null>(null);
-  const [showLegend, setShowLegend] = useState(false);
+  const [tileSoundOn, setTileSoundOn] = useState(true);
   const [showHowTo, setShowHowTo] = useState(() => {
     try {
       return !localStorage.getItem(HOWTO_STORAGE_KEY);
@@ -99,6 +100,9 @@ export function App() {
   const wordCount = useMemo(() => revealedWordCount(answerHistory), [answerHistory]);
 
   const setPartValue = (value: string | null) => {
+    if (value !== null && tileSoundOn) {
+      playPhonemeSound(value);
+    }
     setSlots((prev) =>
       prev.map((s, i) => (i === active.idx ? { ...s, [active.part]: value } : s))
     );
@@ -294,34 +298,13 @@ export function App() {
               caps after 4 checks.
             </p>
           </div>
-          <button
-            type="button"
-            className="btn-link"
-            onClick={() => setShowLegend((v) => !v)}
-          >
-            {showLegend ? "Hide shape key" : "Glyph shape key"}
-          </button>
         </div>
 
         <p className="decoder-howto">
           <strong>How it works:</strong> Each card is 1 syllable (<strong>Start</strong> +{" "}
           <strong>Vowel</strong> + <strong>End</strong>; Start &amp; End can be left blank). Tap a
-          slot, pick the sound you hear below, then tap <strong>Check sounds</strong>.
+          slot, tap a sound tile below to hear &amp; place it, then tap <strong>Check sounds</strong>.
         </p>
-
-        {showLegend && (
-          <div className="legend">
-            <p>
-              <strong>Consonants (Visible Speech):</strong> shape = manner (bar=stop, wave=fricative,
-              loop=nasal, hook=liquid, arc=glide), orientation = place (left=lips, up=tip, right=back,
-              down=throat), dot = voiced (filled) vs voiceless (hollow).
-            </p>
-            <p>
-              <strong>Vowels (Chladni plates):</strong> round = rounded lips, square = unrounded;
-              line density = tongue height &amp; backness.
-            </p>
-          </div>
-        )}
 
         <div
           className="slot-grid"
@@ -397,9 +380,19 @@ export function App() {
             Picking <strong>{PART_LABEL[active.part]}</strong> for{" "}
             <strong>Syllable {active.idx + 1}</strong> ({isVowelPart ? "vowel" : "consonant"})
           </span>
-          <button type="button" className="btn-link" onClick={() => setPartValue(null)}>
-            Clear slot
-          </button>
+          <div className="palette-bar-actions">
+            <button
+              type="button"
+              className={`btn-pill ${tileSoundOn ? "active" : ""}`}
+              aria-pressed={tileSoundOn}
+              onClick={() => setTileSoundOn((v) => !v)}
+            >
+              {tileSoundOn ? "🔊 Sound on" : "🔇 Muted"}
+            </button>
+            <button type="button" className="btn-link" onClick={() => setPartValue(null)}>
+              Clear slot
+            </button>
+          </div>
         </div>
 
         <div className={`palette-grid ${isVowelPart ? "palette-vowels" : "palette-consonants"}`}>
@@ -413,9 +406,11 @@ export function App() {
                   aria-label={`Vowel ${v.hint} (${v.ipa})`}
                   title={`"${v.hint}" · IPA /${v.ipa}/ (${v.height} ${v.backness})`}
                 >
-                  <VowelSvg glyph={v} size={30} />
-                  <span className="tile-hint">{v.hint}</span>
-                  <span className="tile-ipa">/{v.ipa}/</span>
+                  <span className="tile-label">
+                    <span className="tile-hint">{v.hint}</span>
+                    <span className="tile-ipa">/{v.ipa}/</span>
+                  </span>
+                  <VowelSvg glyph={v} size={26} />
                 </button>
               ))
             : glyphSet.consonants.map((c) => (
@@ -427,9 +422,11 @@ export function App() {
                   aria-label={`Consonant ${c.hint} (${c.ipa})`}
                   title={`"${c.hint}" · IPA /${c.ipa}/ (${c.place} ${c.manner})`}
                 >
-                  <ConsonantSvg glyph={c} size={30} />
-                  <span className="tile-hint">{c.hint}</span>
-                  <span className="tile-ipa">/{c.ipa}/</span>
+                  <span className="tile-label">
+                    <span className="tile-hint">{c.hint}</span>
+                    <span className="tile-ipa">/{c.ipa}/</span>
+                  </span>
+                  <ConsonantSvg glyph={c} size={26} />
                 </button>
               ))}
         </div>
@@ -450,6 +447,19 @@ export function App() {
           <span className="muted small">Green = exact · Amber = similar sound · Gray = miss</span>
         </div>
         {glyphError && <p className="error-inline">{glyphError}</p>}
+
+        <aside className="legend-subtle" aria-label="Glyph shape key">
+          <div className="legend-title">Glyph shape key</div>
+          <p>
+            <strong>Consonants (Visible Speech):</strong> shape = manner (bar=stop, wave=fricative,
+            loop=nasal, hook=liquid, arc=glide) · direction = mouth place (← lips, ↑ tip, → back, ↓
+            throat) · dot = voiced (●) vs voiceless (○).
+          </p>
+          <p>
+            <strong>Vowels (Chladni plates):</strong> round = rounded lips, square = unrounded ·
+            lines = tongue height &amp; backness.
+          </p>
+        </aside>
       </section>
     </main>
   );
