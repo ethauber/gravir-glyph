@@ -66,7 +66,6 @@ const dateParam = () => `date=${encodeURIComponent(localDateIso())}`;
 
 export const api = {
   getGlyphSet: () => requestJson<GlyphSetData>("/api/glyphs/set"),
-  ensurePlayer: () => requestJson<PlayerProfile>("/api/player", { method: "POST" }),
   issueRecoveryCode: () => requestJson<RecoveryCodeResponse>("/api/player/recovery", { method: "POST" }),
   restorePlayer: (code: string) =>
     requestJson<PlayerProfile>("/api/player/restore", {

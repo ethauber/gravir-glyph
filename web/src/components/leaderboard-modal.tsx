@@ -36,18 +36,26 @@ export function LeaderboardModal({ open, puzzleNumber, onClose }: LeaderboardMod
     setError(null);
     setNameMsg(null);
 
-    Promise.all([api.getLeaderboard(puzzleNumber), api.getMe()])
-      .then(([b, me]) => {
-        if (cancelled) return;
-        setBoard(b);
-        setNameInput(me.displayName === "Anonymous climber" ? "" : me.displayName);
+    // Fetch board and /me independently so a /me error never hides the leaderboard.
+    api
+      .getLeaderboard(puzzleNumber)
+      .then((b) => {
+        if (!cancelled) setBoard(b);
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Could not load leaderboard.");
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load leaderboard.");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
+      });
+
+    api
+      .getMe()
+      .then((me) => {
+        if (!cancelled) setNameInput(me.displayName === "Anonymous climber" ? "" : me.displayName);
+      })
+      .catch(() => {
+        // Non-fatal: /me only prefills the climber name input.
       });
 
     return () => {

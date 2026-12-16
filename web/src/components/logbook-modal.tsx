@@ -32,27 +32,42 @@ export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: Logb
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const loadReqId = useRef(0);
+
   const loadData = () => {
+    const reqId = ++loadReqId.current;
     setLoading(true);
     setError(null);
     Promise.all([api.getMe(), api.getHistory()])
       .then(([profile, hist]) => {
+        if (reqId !== loadReqId.current) return;
         setMe(profile);
         setHistory(hist);
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load logbook."))
-      .finally(() => setLoading(false));
+      .catch((err: unknown) => {
+        if (reqId !== loadReqId.current) return;
+        setError(err instanceof Error ? err.message : "Could not load logbook.");
+      })
+      .finally(() => {
+        if (reqId === loadReqId.current) setLoading(false);
+      });
   };
 
   // Only reset and fetch when `open` transitions to true (never wiped by parent re-renders).
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadReqId.current++;
+      return;
+    }
     setReveal(null);
     setIssuedCode(null);
     setConfirmRegen(false);
     setConfirmRestore(false);
     setSyncMsg(null);
     loadData();
+    return () => {
+      loadReqId.current++;
+    };
   }, [open]);
 
   if (!open) return null;
@@ -261,7 +276,8 @@ export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: Logb
           </form>
           {confirmRestore && (
             <p className="muted small">
-              Restoring replaces this browser&apos;s current anonymous progress. Click{" "}
+              Restoring replaces this browser&apos;s current progress — if you haven&apos;t saved a
+              recovery code for this browser, that progress becomes unreachable. Click{" "}
               <strong>Confirm restore</strong> to continue, or{" "}
               <button type="button" className="btn-link" onClick={() => setConfirmRestore(false)}>
                 cancel
