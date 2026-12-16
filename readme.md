@@ -9,7 +9,15 @@ Stack: C# (`.NET 10`) minimal API + Vite/React/TypeScript + Caddy TLS + Postgres
 
 ```bash
 # Run all tests (C# xUnit + TS Vitest + Vite production build)
+# Note: Postgres 17 Testcontainers test skips locally if Docker is off; set REQUIRE_DOCKER_TESTS=1 to require it.
 make test
+
+# Run full stack locally in Docker Compose (http://localhost:8088)
+# Auto-generates a gitignored throwaway .env on first run (see .env.example).
+make up
+
+# Reset local Docker Postgres volume if an older pre-M2 dev DB exists
+docker compose down -v
 
 # Run API (port 5080, serves local content/audio/ + /openapi/v1.json)
 make dev-api
@@ -99,12 +107,12 @@ make deploy HOST=gravir-glyph.audiet.dev
 ### Update or add puzzles & audio
 1. Edit `content/source.json` (see `scripts/source.example.json` for schema).
 2. Optional: drop your own recordings in `content/recordings/<number>.wav` (overrides macOS `say` TTS).
-3. Regenerate `.m4a` clips + `content/puzzles.json` and upload:
+3. Regenerate `.m4a` clips + `content/puzzles.json` and import into Postgres on Hetzner:
    ```bash
    make audio
    make publish HOST=gravir-glyph.audiet.dev
    ```
-   *(The API reloads `puzzles.json` automatically on file change — no restart needed.)*
+   *(Streams `content/puzzles.json` over stdin into `api import -`; puzzles live in UTC+14 are frozen unless `--fix` is passed for `accepted` alternates. Pass `--skip-audio-check` only for local/offline imports without mounted audio.)*
 
 ### Update your SSH firewall IP (if your home IP changes)
 1. Run `curl -4 ifconfig.me`, update `ssh_allowed_ips` in `infra/terraform.tfvars`.

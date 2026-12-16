@@ -6,6 +6,7 @@ const guess = (words: WordFeedback[], targetWordCount = 3, solved = false): Answ
   solved,
   words,
   targetWordCount,
+  altitude: 0,
   heard: solved ? "Qu'eau fit, hors thé ?" : null,
   answer: solved ? "Coffee or tea?" : null,
 });

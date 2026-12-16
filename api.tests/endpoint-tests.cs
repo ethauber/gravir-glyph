@@ -1,0 +1,252 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using GravirGlyph.Api.Db;
+using GravirGlyph.Api.Glyphs;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Xunit;
+
+namespace GravirGlyph.Api.Tests;
+
+internal sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => utcNow;
+}
+
+public sealed class ApiTestFixture : IDisposable
+{
+    public string TempManifestPath { get; }
+    public WebApplicationFactory<Program> Factory { get; }
+    // Fixed at 2026-12-12 12:00 UTC so UTC+14 is deterministically 2026-12-13 regardless of wall clock.
+    public DateTimeOffset FixedUtcNow { get; } = new(2026, 12, 12, 12, 0, 0, TimeSpan.Zero);
+    public DateOnly UtcToday { get; } = new(2026, 12, 12);
+
+    public ApiTestFixture()
+    {
+        TempManifestPath = Path.GetTempFileName();
+        var yesterday = UtcToday.AddDays(-1).ToString("yyyy-MM-dd");
+        var today = UtcToday.ToString("yyyy-MM-dd");
+        var tomorrow = UtcToday.AddDays(1).ToString("yyyy-MM-dd");
+
+        File.WriteAllText(TempManifestPath, $$"""
+            {
+              "glyphSetVersion": 1,
+              "scoringVersion": 1,
+              "puzzles": [
+                {
+                  "number": 1,
+                  "publishDate": "{{yesterday}}",
+                  "heard": "Qu'eau fit, hors thé ?",
+                  "answer": "Coffee or tea?",
+                  "accepted": ["coffee or tea"],
+                  "clipId": "clip1",
+                  "slots": [
+                    { "onset": "k", "nucleus": "o", "rhythm": "long", "contour": 0.45 },
+                    { "onset": "f", "nucleus": "i", "rhythm": "short", "contour": 0.55 }
+                  ]
+                },
+                {
+                  "number": 2,
+                  "publishDate": "{{today}}",
+                  "heard": "Deux chats d'eau.",
+                  "answer": "The shadow",
+                  "accepted": ["the shadow"],
+                  "clipId": "clip2",
+                  "slots": [
+                    { "onset": "d", "nucleus": "ə", "rhythm": "short", "contour": 0.40 },
+                    { "onset": "ʃ", "nucleus": "a", "rhythm": "long", "contour": 0.75 }
+                  ]
+                },
+                {
+                  "number": 3,
+                  "publishDate": "{{tomorrow}}",
+                  "heard": "Guette, raie dit !",
+                  "answer": "Get ready!",
+                  "accepted": ["get ready"],
+                  "clipId": "clip3",
+                  "slots": [
+                    { "onset": "g", "nucleus": "ɛ", "coda": "t", "rhythm": "short", "contour": 0.50 },
+                    { "onset": "ʁ", "nucleus": "e", "rhythm": "long", "contour": 0.78 }
+                  ]
+                }
+              ]
+            }
+            """);
+
+        var glyphPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "glyphs", "glyph-set.json"));
+
+        Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("ConnectionStrings:Db", "");
+            builder.UseSetting("SessionKey", "endpoint-test-session-key-1234567890");
+            builder.UseSetting("GLYPH_SET_PATH", glyphPath);
+            builder.UseSetting("PUZZLES_PATH", TempManifestPath);
+            builder.UseSetting("ALLOW_FUTURE_PUZZLES", "false");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<TimeProvider>();
+                services.AddSingleton<TimeProvider>(new FixedTimeProvider(FixedUtcNow));
+            });
+        });
+    }
+
+    public HttpClient CreateCookieClient() =>
+        Factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            HandleCookies = true,
+            AllowAutoRedirect = false,
+        });
+
+    public void Dispose()
+    {
+        Factory.Dispose();
+        if (File.Exists(TempManifestPath)) File.Delete(TempManifestPath);
+    }
+}
+
+public class EndpointIntegrationTests
+{
+    private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+
+    [Fact]
+    public async Task StrictDefaultHidesFuturePuzzlesAndGiveUpRequiresAttempt()
+    {
+        using var fx = new ApiTestFixture();
+        using var client = fx.CreateCookieClient();
+
+        // Future puzzle (#3) is hidden under strict default
+        var futureGet = await client.GetAsync("/api/puzzles/3");
+        Assert.Equal(HttpStatusCode.NotFound, futureGet.StatusCode);
+
+        var futureGiveUp = await client.PostAsync("/api/puzzles/3/give-up", null);
+        Assert.Equal(HttpStatusCode.NotFound, futureGiveUp.StatusCode);
+
+        // Give-up on today's puzzle (#2) with zero attempts is rejected (400 ProblemDetails)
+        var zeroGiveUp = await client.PostAsync("/api/puzzles/2/give-up", null);
+        Assert.Equal(HttpStatusCode.BadRequest, zeroGiveUp.StatusCode);
+        var problemBody = await zeroGiveUp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("shadow", problemBody, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SpoofedFutureDateCannotUnlockArchiveOrHistoryReveals()
+    {
+        using var fx = new ApiTestFixture();
+        using var client = fx.CreateCookieClient();
+        var tomorrow = fx.UtcToday.AddDays(1).ToString("yyyy-MM-dd");
+
+        // Yesterday (#1) reveals normally
+        var pastReveal = await client.GetAsync("/api/archive/1");
+        Assert.Equal(HttpStatusCode.OK, pastReveal.StatusCode);
+
+        // Today (#2) MUST stay 404 even when caller spoofs ?date=<tomorrow> (+14h bypass attempt)
+        var spoofedArchive = await client.GetAsync($"/api/archive/2?date={tomorrow}");
+        Assert.Equal(HttpStatusCode.NotFound, spoofedArchive.StatusCode);
+
+        // Make a wrong guess on today (#2), then inspect /api/me/history?date=<tomorrow>
+        var guessRes = await client.PostAsJsonAsync("/api/puzzles/2/answer", new AnswerRequest("wrong guess"));
+        Assert.Equal(HttpStatusCode.OK, guessRes.StatusCode);
+
+        var histRes = await client.GetAsync($"/api/me/history?date={tomorrow}");
+        Assert.Equal(HttpStatusCode.OK, histRes.StatusCode);
+        var hist = await histRes.Content.ReadFromJsonAsync<HistoryResponse>(JsonOpts);
+        Assert.NotNull(hist);
+        var entry = Assert.Single(hist!.Entries);
+        Assert.Equal(2, entry.Number);
+        Assert.Null(entry.Answer);
+        Assert.Null(entry.Heard);
+    }
+
+    [Fact]
+    public async Task ReadEndpointsDoNotMintCookiesAndReloadHydratesGlyphFeedback()
+    {
+        using var fx = new ApiTestFixture();
+        using var client = fx.CreateCookieClient();
+
+        // Cookieless GET /api/me does NOT set gg_player cookie
+        var meRes = await client.GetAsync("/api/me");
+        Assert.Equal(HttpStatusCode.OK, meRes.StatusCode);
+        Assert.False(meRes.Headers.Contains("Set-Cookie"));
+
+        // Submit glyphs on today (#2) -> sets cookie & computes altitude
+        var glyphReq = new GlyphSubmissionRequest([
+            new SlotInput("d", "ə", null),
+            new SlotInput("p", "i", null),
+        ]);
+        var subRes = await client.PostAsJsonAsync("/api/puzzles/2/glyphs", glyphReq);
+        Assert.Equal(HttpStatusCode.OK, subRes.StatusCode);
+        var subBody = await subRes.Content.ReadFromJsonAsync<GlyphSubmissionResponse>(JsonOpts);
+        Assert.Equal(200, subBody!.Altitude);
+
+        // Reload GET /api/puzzles/2 -> hydrates full glyphHistory and lastSlots
+        var reload = await client.GetFromJsonAsync<TodayPuzzleResponse>("/api/puzzles/2", JsonOpts);
+        Assert.NotNull(reload?.Session);
+        Assert.Equal(200, reload!.Session!.Altitude);
+        Assert.Equal(1, reload.Session.GlyphChecks);
+        Assert.Single(reload.Session.GlyphHistory);
+        Assert.True(reload.Session.GlyphHistory[0][0].Solved);
+        Assert.Equal("duh", reload.Session.GlyphHistory[0][0].SoundHint);
+        Assert.NotNull(reload.Session.LastSlots);
+        Assert.Equal("d", reload.Session.LastSlots![0].Onset);
+        Assert.Equal("ə", reload.Session.LastSlots[0].Nucleus);
+    }
+
+    [Fact]
+    public async Task RestoreEndpointHasDedicatedTightRateLimit()
+    {
+        using var fx = new ApiTestFixture();
+        using var client = fx.CreateCookieClient();
+
+        // 5/min on /api/player/restore: first 5 reach handler (404), 6th hits 429
+        for (var i = 0; i < 5; i++)
+        {
+            var r = await client.PostAsJsonAsync("/api/player/restore", new RestoreRequest("AAAAA-BBBBB-CCCCC-DDDDD-EEEEEE"));
+            Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
+        }
+
+        var sixth = await client.PostAsJsonAsync("/api/player/restore", new RestoreRequest("AAAAA-BBBBB-CCCCC-DDDDD-EEEEEE"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, sixth.StatusCode);
+
+        // Normal read endpoints still succeed (global 120/min unaffected by restore bucket)
+        var puzzles = await client.GetAsync("/api/puzzles");
+        Assert.Equal(HttpStatusCode.OK, puzzles.StatusCode);
+    }
+
+    [Fact]
+    public async Task RejectsEmptyGlyphSubmissionAndCapsSnapshotGlyphHistory()
+    {
+        using var fx = new ApiTestFixture();
+        using var client = fx.CreateCookieClient();
+
+        // All-empty glyph check is rejected (400) and cannot satisfy give-up guard
+        var emptyReq = new GlyphSubmissionRequest([
+            new SlotInput(null, null, null),
+            new SlotInput(null, null, null),
+        ]);
+        var emptyRes = await client.PostAsJsonAsync("/api/puzzles/2/glyphs", emptyReq);
+        Assert.Equal(HttpStatusCode.BadRequest, emptyRes.StatusCode);
+
+        var stillBlocked = await client.PostAsync("/api/puzzles/2/give-up", null);
+        Assert.Equal(HttpStatusCode.BadRequest, stillBlocked.StatusCode);
+
+        // Submit 14 valid checks -> snapshot caps GlyphHistory at 10 while keeping full GlyphChecks count
+        var validReq = new GlyphSubmissionRequest([
+            new SlotInput("d", "ə", null),
+            new SlotInput("p", "i", null),
+        ]);
+        for (var i = 0; i < 14; i++)
+        {
+            var r = await client.PostAsJsonAsync("/api/puzzles/2/glyphs", validReq);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        }
+
+        var reload = await client.GetFromJsonAsync<TodayPuzzleResponse>("/api/puzzles/2", JsonOpts);
+        Assert.NotNull(reload?.Session);
+        Assert.Equal(14, reload!.Session!.GlyphChecks);
+        Assert.Equal(PostgresGameRepo.MaxSnapshotGlyphHistory, reload.Session.GlyphHistory.Count);
+    }
+}

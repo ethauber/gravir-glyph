@@ -32,4 +32,21 @@ public static class DateWindow
         if (parsed > maxDate) return maxDate;
         return parsed;
     }
+
+    /// <summary>
+    /// Upper bound for archive/history reveal rules (`publish_date &lt; cutoff`).
+    /// Never advances past server UTC today, so a +14h client date cannot unlock today's UTC answer.
+    /// </summary>
+    public static DateOnly ResolveRevealCutoff(string? requestedDate, DateTime utcNow)
+    {
+        var clientDate = ResolveClientDate(requestedDate, utcNow);
+        var utcToday = DateOnly.FromDateTime(utcNow);
+        return clientDate < utcToday ? clientDate : utcToday;
+    }
+
+    /// <summary>
+    /// Immutability boundary for imports: any puzzle already live in UTC+14 is frozen.
+    /// </summary>
+    public static DateOnly FreezeCutoffDate(DateTime utcNow) =>
+        DateOnly.FromDateTime(utcNow.AddHours(14));
 }

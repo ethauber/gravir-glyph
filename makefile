@@ -17,7 +17,14 @@ dev-web:
 	cd web && npm run dev
 
 up:
-	DOMAIN=:80 HTTP_PORT=8088 HTTPS_PORT=8443 docker compose up -d --build
+	@if [ ! -f .env ]; then \
+		umask 077; \
+		printf "POSTGRES_PASSWORD=%s\nSESSION_KEY=%s\nDOMAIN=:80\nHTTP_PORT=8088\nHTTPS_PORT=8443\nALLOW_FUTURE_PUZZLES=false\n" \
+			"$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)" \
+			"$$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)" > .env; \
+		echo "Generated local throwaway .env (see .env.example)"; \
+	fi
+	docker compose --env-file .env up -d --build
 
 down:
 	docker compose down
@@ -26,7 +33,7 @@ down:
 publish:
 	@test -n "$(HOST)" || (echo "Set HOST=<ip-or-domain>" >&2; exit 1)
 	rsync -avz -e "$(SSH_CMD)" --delete content/audio/ root@$(HOST):/opt/app/data/content/audio/
-	rsync -avz -e "$(SSH_CMD)" content/puzzles.json root@$(HOST):/opt/app/data/content/puzzles.json
+	$(SSH_CMD) root@$(HOST) 'cd /opt/app/src && docker compose --env-file /opt/app/.env run --rm -T api import -' < content/puzzles.json
 
 # Usage: make deploy HOST=gravir-glyph.audiet.dev
 deploy:

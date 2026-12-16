@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { shouldShowAudioNudge } from "./audio-nudge";
 import { activeSyllableAt, buildSyllableSpans, computeWaveformBars } from "./waveform";
 
 interface AudioPlayerProps {
   src: string;
   rhythm: string[];
+  hasGuessed?: boolean;
+  onListen?: () => void;
 }
 
 type AudioSessionNavigator = Navigator & {
@@ -31,7 +34,7 @@ function formatTime(sec: number): string {
   return `${sec.toFixed(1)}s`;
 }
 
-export function AudioPlayer({ src, rhythm }: AudioPlayerProps) {
+export function AudioPlayer({ src, rhythm, hasGuessed = false, onListen }: AudioPlayerProps) {
   const audioRef = useRef<SafariAudioElement | null>(null);
   const rafRef = useRef<number | null>(null);
 
@@ -40,6 +43,9 @@ export function AudioPlayer({ src, rhythm }: AudioPlayerProps) {
   const [progress, setProgress] = useState(0);
   const [duration, setDuration] = useState(0);
   const [listens, setListens] = useState(0);
+  const playTimesRef = useRef<number[]>([]);
+  const [nudgeLatched, setNudgeLatched] = useState(false);
+  const [nudgeDismissed, setNudgeDismissed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bars, setBars] = useState<number[]>(() =>
     Array.from({ length: BAR_COUNT }, (_, i) => 0.25 + 0.25 * Math.sin(i * 0.45) ** 2)
@@ -128,7 +134,15 @@ export function AudioPlayer({ src, rhythm }: AudioPlayerProps) {
         .then(() => {
           applyRate(el, slow);
           setPlaying(true);
-          if (fromRatio === undefined) setListens((n) => n + 1);
+          if (fromRatio === undefined) {
+            setListens((n) => n + 1);
+            const now = Date.now();
+            playTimesRef.current = [...playTimesRef.current.slice(-4), now];
+            if (!nudgeLatched && shouldShowAudioNudge(playTimesRef.current, hasGuessed, nudgeDismissed, now)) {
+              setNudgeLatched(true);
+            }
+            onListen?.();
+          }
         })
         .catch((err: unknown) => {
           const detail = err instanceof Error ? err.message : "playback blocked";
@@ -159,6 +173,8 @@ export function AudioPlayer({ src, rhythm }: AudioPlayerProps) {
   };
 
   const currentSec = duration > 0 ? progress * duration : 0;
+  // Once latched, keep visible until the player guesses or dismisses it (never vanishes mid-read).
+  const showNudge = nudgeLatched && !hasGuessed && !nudgeDismissed;
 
   return (
     <div className="audio-player">
@@ -260,6 +276,20 @@ export function AudioPlayer({ src, rhythm }: AudioPlayerProps) {
           {listens === 1 ? "1 listen" : `${listens} listens`}
         </span>
       </div>
+
+      {showNudge && (
+        <div className="audio-nudge" role="status">
+          <span>Can&apos;t hear it? Turn up your volume or check mute.</span>
+          <button
+            type="button"
+            className="nudge-dismiss"
+            onClick={() => setNudgeDismissed(true)}
+            aria-label="Dismiss audio hint"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {error && <p className="error-inline audio-error">{error}</p>}
     </div>

@@ -62,8 +62,8 @@ export function ConsonantSvg({ glyph, size = 34 }: { glyph: ConsonantGlyph; size
 }
 
 export function VowelSvg({ glyph, size = 34 }: { glyph: VowelGlyph; size?: number }) {
-  const m = Number(glyph.chladni[0] ?? 1);
-  const n = Number(glyph.chladni[1] ?? 1);
+  const m = glyph.chladni[0] ?? 1;
+  const n = glyph.chladni[1] ?? 1;
   const lines: React.ReactElement[] = [];
 
   // Programmatic Chladni-style nodal lines inside the plate
