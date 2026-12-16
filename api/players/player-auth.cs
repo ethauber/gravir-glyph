@@ -137,21 +137,8 @@ public static class PlayerAuth
 
         foreach (var rune in nfkc.EnumerateRunes())
         {
-            var cat = Rune.GetUnicodeCategory(rune);
-            if (cat is UnicodeCategory.Control
-                or UnicodeCategory.Format
-                or UnicodeCategory.LineSeparator
-                or UnicodeCategory.ParagraphSeparator
-                or UnicodeCategory.PrivateUse
-                or UnicodeCategory.OtherNotAssigned)
+            if (Rune.GetUnicodeCategory(rune) == UnicodeCategory.SpaceSeparator)
             {
-                return new DisplayNameResult(DisplayNameStatus.Invalid, Error: "Display name contains disallowed characters.");
-            }
-
-            if (cat == UnicodeCategory.SpaceSeparator)
-            {
-                if (rune.Value != ' ')
-                    return new DisplayNameResult(DisplayNameStatus.Invalid, Error: "Display name may only use standard spaces.");
                 if (!prevSpace)
                 {
                     sb.Append(' ');

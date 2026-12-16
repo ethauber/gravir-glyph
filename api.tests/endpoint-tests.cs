@@ -215,4 +215,38 @@ public class EndpointIntegrationTests
         var puzzles = await client.GetAsync("/api/puzzles");
         Assert.Equal(HttpStatusCode.OK, puzzles.StatusCode);
     }
+
+    [Fact]
+    public async Task RejectsEmptyGlyphSubmissionAndCapsSnapshotGlyphHistory()
+    {
+        using var fx = new ApiTestFixture();
+        using var client = fx.CreateCookieClient();
+
+        // All-empty glyph check is rejected (400) and cannot satisfy give-up guard
+        var emptyReq = new GlyphSubmissionRequest([
+            new SlotInput(null, null, null),
+            new SlotInput(null, null, null),
+        ]);
+        var emptyRes = await client.PostAsJsonAsync("/api/puzzles/2/glyphs", emptyReq);
+        Assert.Equal(HttpStatusCode.BadRequest, emptyRes.StatusCode);
+
+        var stillBlocked = await client.PostAsync("/api/puzzles/2/give-up", null);
+        Assert.Equal(HttpStatusCode.BadRequest, stillBlocked.StatusCode);
+
+        // Submit 14 valid checks -> snapshot caps GlyphHistory at 10 while keeping full GlyphChecks count
+        var validReq = new GlyphSubmissionRequest([
+            new SlotInput("d", "ə", null),
+            new SlotInput("p", "i", null),
+        ]);
+        for (var i = 0; i < 14; i++)
+        {
+            var r = await client.PostAsJsonAsync("/api/puzzles/2/glyphs", validReq);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        }
+
+        var reload = await client.GetFromJsonAsync<TodayPuzzleResponse>("/api/puzzles/2", JsonOpts);
+        Assert.NotNull(reload?.Session);
+        Assert.Equal(14, reload!.Session!.GlyphChecks);
+        Assert.Equal(PostgresGameRepo.MaxSnapshotGlyphHistory, reload.Session.GlyphHistory.Count);
+    }
 }

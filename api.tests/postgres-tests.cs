@@ -85,6 +85,18 @@ public class PostgresIntegrationTests
         Assert.Equal(1, results[0].Count + results[1].Count);
         Assert.Empty(await Migrator.ApplyAsync(ds, migrationsDir));
 
+        // 1b. Editing an already-applied migration triggers a loud checksum mismatch error
+        var driftedDir = Directory.CreateTempSubdirectory("gg-mig-drift");
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(driftedDir.FullName, "001_init.sql"), "-- modified");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Migrator.ApplyAsync(ds, driftedDir.FullName));
+        }
+        finally
+        {
+            driftedDir.Delete(recursive: true);
+        }
+
         // 2. Import 2 puzzles (yesterday + today in UTC)
         var utcNow = new DateTime(2026, 12, 12, 12, 0, 0, DateTimeKind.Utc);
         var manifest = PuzzleImporter.ParseManifest("""

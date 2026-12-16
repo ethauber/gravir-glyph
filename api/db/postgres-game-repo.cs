@@ -16,6 +16,8 @@ public sealed class PostgresGameRepo(
     ILogger<PostgresGameRepo> logger) : IGameRepo
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+    public const int MaxStoredGlyphEvents = 50;
+    public const int MaxSnapshotGlyphHistory = 10;
 
     public string StorageKind => "postgres";
 
@@ -208,6 +210,7 @@ public sealed class PostgresGameRepo(
         await using var tx = await conn.BeginTransactionAsync();
 
         var session = await EnsureSessionAsync(conn, tx, playerId, puzzle.Number, forUpdate: true);
+        var state = await ReplaySessionEventsAsync(conn, session.Id, puzzle, tx);
         var payloadJson = JsonSerializer.Serialize(new StoredGlyphPayload(slots, feedback), JsonOpts);
 
         int newAltitude;
@@ -217,7 +220,6 @@ public sealed class PostgresGameRepo(
         }
         else
         {
-            var state = await ReplaySessionEventsAsync(conn, session.Id, puzzle, tx);
             var preChecks = new List<IReadOnlyList<SlotFeedback>>(state.PreSummitGlyphChecks) { feedback };
             newAltitude = Math.Max(session.Altitude, AltitudeCalculator.Compute(puzzle.Slots.Count, preChecks, state.AnswerEvals));
 
@@ -228,7 +230,11 @@ public sealed class PostgresGameRepo(
             await upd.ExecuteNonQueryAsync();
         }
 
-        await InsertEventAsync(conn, tx, session.Id, "glyphs", payloadJson, newAltitude);
+        // Cap persisted glyph events per session to prevent unbounded row growth while keeping unlimited UI checks.
+        if (!session.Summited && !session.GaveUp && state.TotalGlyphChecks < MaxStoredGlyphEvents)
+        {
+            await InsertEventAsync(conn, tx, session.Id, "glyphs", payloadJson, newAltitude);
+        }
         await tx.CommitAsync();
 
         return new GlyphSubmissionResponse(feedback, feedback.All(f => f.Solved), newAltitude);
@@ -830,7 +836,10 @@ public sealed class PostgresGameRepo(
             }
         }
 
-        return new ReplayedSession(preChecks, allFeedback, lastSlots, totalChecks, evals, responses);
+        var recentHistory = allFeedback.Count > MaxSnapshotGlyphHistory
+            ? allFeedback.Skip(allFeedback.Count - MaxSnapshotGlyphHistory).ToList()
+            : allFeedback;
+        return new ReplayedSession(preChecks, recentHistory, lastSlots, totalChecks, evals, responses);
     }
 
     private sealed record SessionRow(Guid Id, DateTimeOffset StartedAt, bool Summited, bool GaveUp, int Altitude);

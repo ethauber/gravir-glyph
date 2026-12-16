@@ -25,7 +25,7 @@ Each day has one **ascent**: a short audio clip spoken like French whose pronunc
 - **Summit credit:** Unclaimed glyph parts are credited at next-submission rate on solve (direct solve with 0 glyph submissions = `1000 m`).
 - Giving up requires at least one guess or sound check, keeps earned metres in your logbook, and does **not** place on the leaderboard (summits only). Listens are unranked.
 - Constants live in one versioned file (`scoring_version` stored per puzzle and per session). Leaderboard ranks summits by `altitude DESC, solve_ms ASC` (`solve_ms` measured from first interaction in SQL).
-- **Known casual-game limit:** Anonymous cookie identity means a determined cheater could give up in one browser session and replay the answer in another; accepted for a casual daily puzzle without accounts. Streaks count distinct summited puzzle dates (including past archive summits).
+- **Known casual-game limits:** Anonymous cookie identity means a determined cheater could give up in one browser session and replay the answer in another; accepted for a casual daily puzzle without accounts. Local-midnight rollover (`UTC-12..UTC+14`) also means tomorrow's UTC puzzle becomes playable up to 14 hours early in eastern timezones (archive/history reveals remain capped at server UTC today). Streaks count distinct summited puzzle dates (including past archive summits).
 
 ---
 

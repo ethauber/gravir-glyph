@@ -1,3 +1,4 @@
+using System.Threading.RateLimiting;
 using GravirGlyph.Api.Db;
 using GravirGlyph.Api.Glyphs;
 using GravirGlyph.Api.Players;
@@ -7,6 +8,32 @@ using Microsoft.AspNetCore.Http.HttpResults;
 namespace GravirGlyph.Api.Endpoints;
 
 public sealed record ApiRuntimeOptions(string SessionKey, bool AllowFuturePuzzles, bool IsDevelopment);
+
+/// <summary>
+/// Rate-limits minting brand-new anonymous player rows per IP /64 so cookieless clients
+/// cannot flood the players/sessions tables via gameplay endpoints, without affecting returning players.
+/// </summary>
+public sealed class PlayerMintLimiter(int permitLimitPerMinute) : IDisposable
+{
+    private readonly PartitionedRateLimiter<string> _limiter = PartitionedRateLimiter.Create<string, string>(key =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            key,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = permitLimitPerMinute,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    public bool TryAcquire(HttpContext ctx)
+    {
+        var key = PlayerAuth.RateLimitPartitionKey(ctx.Connection.RemoteIpAddress);
+        using var lease = _limiter.AttemptAcquire(key);
+        return lease.IsAcquired;
+    }
+
+    public void Dispose() => _limiter.Dispose();
+}
 
 public static class CookieAuth
 {
@@ -32,15 +59,29 @@ public static class CookieAuth
             });
     }
 
-    public static async Task<PlayerProfile> EnsurePlayerCookieAsync(
+    public static async Task<(PlayerProfile? Profile, bool RateLimited)> TryEnsurePlayerCookieAsync(
         HttpContext ctx,
         IGameRepo repo,
-        ApiRuntimeOptions opts)
+        ApiRuntimeOptions opts,
+        PlayerMintLimiter mintLimiter)
     {
         var existing = TryGetPlayerId(ctx, opts);
-        var profile = await repo.EnsurePlayerAsync(existing);
+        if (existing is { } id)
+        {
+            var found = await repo.FindPlayerAsync(id);
+            if (found is not null)
+            {
+                SetPlayerCookie(ctx, found.Id, opts);
+                return (found, false);
+            }
+        }
+
+        if (!mintLimiter.TryAcquire(ctx))
+            return (null, true);
+
+        var profile = await repo.EnsurePlayerAsync(null);
         SetPlayerCookie(ctx, profile.Id, opts);
-        return profile;
+        return (profile, false);
     }
 }
 
@@ -89,14 +130,12 @@ public static class ApiEndpointExtensions
 
     private static void MapPlayerEndpoints(this WebApplication app)
     {
-        app.MapPost("/api/player", async (HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
-            TypedResults.Ok(await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts)))
-            .RequireRateLimiting("player-write")
-            .WithName("EnsurePlayer");
-
-        app.MapPost("/api/player/recovery", async (HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+        app.MapPost("/api/player/recovery", async Task<Results<Ok<RecoveryCodeResponse>, ProblemHttpResult>> (
+            HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, PlayerMintLimiter mintLimiter) =>
         {
-            var profile = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            var (profile, limited) = await CookieAuth.TryEnsurePlayerCookieAsync(ctx, repo, opts, mintLimiter);
+            if (limited || profile is null)
+                return TypedResults.Problem("Too many new sessions — please wait a minute.", statusCode: StatusCodes.Status429TooManyRequests);
             return TypedResults.Ok(new RecoveryCodeResponse(await repo.IssueRecoveryCodeAsync(profile.Id)));
         }).RequireRateLimiting("player-write").WithName("IssueRecoveryCode");
 
@@ -116,9 +155,12 @@ public static class ApiEndpointExtensions
         }).RequireRateLimiting("restore").WithName("RestorePlayer");
 
         app.MapPut("/api/player/name", async Task<Results<Ok<PlayerProfile>, ProblemHttpResult>> (
-            DisplayNameRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            DisplayNameRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, PlayerMintLimiter mintLimiter) =>
         {
-            var profile = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            var (profile, limited) = await CookieAuth.TryEnsurePlayerCookieAsync(ctx, repo, opts, mintLimiter);
+            if (limited || profile is null)
+                return TypedResults.Problem("Too many new sessions — please wait a minute.", statusCode: StatusCodes.Status429TooManyRequests);
+
             var result = await repo.SetDisplayNameAsync(profile.Id, req.DisplayName ?? string.Empty);
             if (result.Status != DisplayNameStatus.Ok)
             {
@@ -156,7 +198,7 @@ public static class ApiEndpointExtensions
         }
 
         async Task<Results<Ok<GlyphSubmissionResponse>, ProblemHttpResult>> HandleSubmitGlyphs(
-            int? number, string? date, GlyphSubmissionRequest req, HttpContext ctx, IGameRepo repo, GlyphSet set, ApiRuntimeOptions opts, TimeProvider clock)
+            int? number, string? date, GlyphSubmissionRequest req, HttpContext ctx, IGameRepo repo, GlyphSet set, ApiRuntimeOptions opts, PlayerMintLimiter mintLimiter, TimeProvider clock)
         {
             var puzzle = await ResolvePuzzleAsync(repo, number, date, opts, clock);
             if (puzzle is null)
@@ -169,12 +211,18 @@ public static class ApiEndpointExtensions
             if (req.Slots is null || req.Slots.Count != puzzle.Slots.Count)
                 return TypedResults.Problem($"Expected {puzzle.Slots.Count} slots.", statusCode: StatusCodes.Status400BadRequest);
 
-            var player = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            if (!req.Slots.Any(s => s.Onset is not null || s.Nucleus is not null || s.Coda is not null))
+                return TypedResults.Problem("Select at least one sound before checking.", statusCode: StatusCodes.Status400BadRequest);
+
+            var (player, limited) = await CookieAuth.TryEnsurePlayerCookieAsync(ctx, repo, opts, mintLimiter);
+            if (limited || player is null)
+                return TypedResults.Problem("Too many new sessions — please wait a minute.", statusCode: StatusCodes.Status429TooManyRequests);
+
             return TypedResults.Ok(await repo.SubmitGlyphsAsync(player.Id, puzzle, req.Slots, set));
         }
 
         async Task<Results<Ok<AnswerResponse>, ProblemHttpResult>> HandleSubmitAnswer(
-            int? number, string? date, AnswerRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, TimeProvider clock)
+            int? number, string? date, AnswerRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, PlayerMintLimiter mintLimiter, TimeProvider clock)
         {
             var puzzle = await ResolvePuzzleAsync(repo, number, date, opts, clock);
             if (puzzle is null)
@@ -187,7 +235,10 @@ public static class ApiEndpointExtensions
             if (string.IsNullOrWhiteSpace(req.Text) || req.Text.Length > 120)
                 return TypedResults.Problem("Answer must be 1-120 characters.", statusCode: StatusCodes.Status400BadRequest);
 
-            var player = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            var (player, limited) = await CookieAuth.TryEnsurePlayerCookieAsync(ctx, repo, opts, mintLimiter);
+            if (limited || player is null)
+                return TypedResults.Problem("Too many new sessions — please wait a minute.", statusCode: StatusCodes.Status429TooManyRequests);
+
             return TypedResults.Ok(await repo.SubmitAnswerAsync(player.Id, puzzle, req.Text));
         }
 
@@ -220,28 +271,31 @@ public static class ApiEndpointExtensions
             HandleGetPuzzle(number, date, ctx, repo, opts, clock)).WithName("GetPuzzleByNumber");
 
         app.MapPost("/api/listen", async Task<Results<NoContent, ProblemHttpResult>> (
-            string? date, int? number, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, TimeProvider clock) =>
+            string? date, int? number, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, PlayerMintLimiter mintLimiter, TimeProvider clock) =>
         {
             var puzzle = await ResolvePuzzleAsync(repo, number, date, opts, clock);
             if (puzzle is null)
                 return TypedResults.Problem("Puzzle not found.", statusCode: StatusCodes.Status404NotFound);
 
-            var player = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            var (player, limited) = await CookieAuth.TryEnsurePlayerCookieAsync(ctx, repo, opts, mintLimiter);
+            if (limited || player is null)
+                return TypedResults.Problem("Too many new sessions — please wait a minute.", statusCode: StatusCodes.Status429TooManyRequests);
+
             await repo.RecordListenAsync(player.Id, puzzle);
             return TypedResults.NoContent();
         }).WithName("RecordListen");
 
-        app.MapPost("/api/glyphs", (string? date, GlyphSubmissionRequest req, HttpContext ctx, IGameRepo repo, GlyphSet set, ApiRuntimeOptions opts, TimeProvider clock) =>
-            HandleSubmitGlyphs(null, date, req, ctx, repo, set, opts, clock)).WithName("SubmitGlyphs");
+        app.MapPost("/api/glyphs", (string? date, GlyphSubmissionRequest req, HttpContext ctx, IGameRepo repo, GlyphSet set, ApiRuntimeOptions opts, PlayerMintLimiter mintLimiter, TimeProvider clock) =>
+            HandleSubmitGlyphs(null, date, req, ctx, repo, set, opts, mintLimiter, clock)).WithName("SubmitGlyphs");
 
-        app.MapPost("/api/puzzles/{number:int}/glyphs", (int number, string? date, GlyphSubmissionRequest req, HttpContext ctx, IGameRepo repo, GlyphSet set, ApiRuntimeOptions opts, TimeProvider clock) =>
-            HandleSubmitGlyphs(number, date, req, ctx, repo, set, opts, clock)).WithName("SubmitGlyphsByNumber");
+        app.MapPost("/api/puzzles/{number:int}/glyphs", (int number, string? date, GlyphSubmissionRequest req, HttpContext ctx, IGameRepo repo, GlyphSet set, ApiRuntimeOptions opts, PlayerMintLimiter mintLimiter, TimeProvider clock) =>
+            HandleSubmitGlyphs(number, date, req, ctx, repo, set, opts, mintLimiter, clock)).WithName("SubmitGlyphsByNumber");
 
-        app.MapPost("/api/answer", (string? date, AnswerRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, TimeProvider clock) =>
-            HandleSubmitAnswer(null, date, req, ctx, repo, opts, clock)).RequireRateLimiting("answer").WithName("SubmitAnswer");
+        app.MapPost("/api/answer", (string? date, AnswerRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, PlayerMintLimiter mintLimiter, TimeProvider clock) =>
+            HandleSubmitAnswer(null, date, req, ctx, repo, opts, mintLimiter, clock)).RequireRateLimiting("answer").WithName("SubmitAnswer");
 
-        app.MapPost("/api/puzzles/{number:int}/answer", (int number, string? date, AnswerRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, TimeProvider clock) =>
-            HandleSubmitAnswer(number, date, req, ctx, repo, opts, clock)).RequireRateLimiting("answer").WithName("SubmitAnswerByNumber");
+        app.MapPost("/api/puzzles/{number:int}/answer", (int number, string? date, AnswerRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, PlayerMintLimiter mintLimiter, TimeProvider clock) =>
+            HandleSubmitAnswer(number, date, req, ctx, repo, opts, mintLimiter, clock)).RequireRateLimiting("answer").WithName("SubmitAnswerByNumber");
 
         app.MapPost("/api/give-up", (string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, TimeProvider clock) =>
             HandleGiveUp(null, date, ctx, repo, opts, clock)).WithName("GiveUp");

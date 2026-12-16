@@ -101,6 +101,7 @@ builder.Services.AddOpenApi();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(glyphSet);
 builder.Services.AddSingleton(new ApiRuntimeOptions(sessionKey, allowFuturePuzzles, builder.Environment.IsDevelopment()));
+builder.Services.AddSingleton(new PlayerMintLimiter(permitLimitPerMinute: 15));
 
 if (!string.IsNullOrWhiteSpace(connString))
 {
@@ -127,6 +128,9 @@ if (!string.IsNullOrWhiteSpace(connString))
 }
 else
 {
+    if (!builder.Environment.IsDevelopment())
+        throw new InvalidOperationException("ConnectionStrings__Db is not set. In-memory fallback is only allowed in Development.");
+
     var puzzleStore = new PuzzleStore(manifestPath, glyphSet);
     builder.Services.AddSingleton<IGameRepo>(new InMemoryGameRepo(puzzleStore));
 }

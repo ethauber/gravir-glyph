@@ -94,12 +94,15 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
         lock (s)
         {
             var revealed = s.Summited || s.GaveUp;
+            var recentHistory = s.AllGlyphFeedback.Count > PostgresGameRepo.MaxSnapshotGlyphHistory
+                ? s.AllGlyphFeedback.Skip(s.AllGlyphFeedback.Count - PostgresGameRepo.MaxSnapshotGlyphHistory).ToList()
+                : s.AllGlyphFeedback.ToList();
             return Task.FromResult(new SessionSnapshot(
                 s.Altitude,
                 s.Summited,
                 s.GaveUp,
                 s.TotalGlyphChecks,
-                s.AllGlyphFeedback.ToList(),
+                recentHistory,
                 s.LastSlots,
                 s.Answers.ToList(),
                 revealed ? puzzle.Heard : null,
@@ -131,12 +134,15 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
         var s = _sessions.GetOrAdd((playerId, puzzle.Number), _ => new SessionState(puzzle.PublishDate));
         lock (s)
         {
-            s.TotalGlyphChecks++;
-            s.AllGlyphFeedback.Add(feedback);
             s.LastSlots = slots.ToList();
             if (!s.Summited && !s.GaveUp)
             {
-                s.PreSummitGlyphChecks.Add(feedback);
+                s.TotalGlyphChecks++;
+                if (s.AllGlyphFeedback.Count < PostgresGameRepo.MaxStoredGlyphEvents)
+                {
+                    s.AllGlyphFeedback.Add(feedback);
+                    s.PreSummitGlyphChecks.Add(feedback);
+                }
                 s.Altitude = Math.Max(s.Altitude, AltitudeCalculator.Compute(puzzle.Slots.Count, s.PreSummitGlyphChecks, s.AnswerEvals));
             }
             return Task.FromResult(new GlyphSubmissionResponse(feedback, feedback.All(f => f.Solved), s.Altitude));
