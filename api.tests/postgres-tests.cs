@@ -1,0 +1,161 @@
+using GravirGlyph.Api.Db;
+using GravirGlyph.Api.Glyphs;
+using GravirGlyph.Api.Players;
+using GravirGlyph.Api.Puzzles;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using Testcontainers.PostgreSql;
+using Xunit;
+
+namespace GravirGlyph.Api.Tests;
+
+/// <summary>
+/// Full Postgres 17 integration tests via Testcontainers (migrations, advisory lock concurrency,
+/// importer UTC+14 freeze &amp; --fix audit, SQL reveal rule, session glyph replay, and leaderboard).
+/// Skips cleanly when Docker is not running in the local environment.
+/// </summary>
+public class PostgresIntegrationTests
+{
+    private static bool IsDockerAvailable()
+    {
+        try
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "docker",
+                Arguments = "info",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            });
+            if (proc is null) return false;
+            proc.WaitForExit(3000);
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string RepoPath(params string[] parts) =>
+        Path.GetFullPath(Path.Combine([AppContext.BaseDirectory, "..", "..", "..", "..", .. parts]));
+
+    [Fact]
+    public async Task MigrationsImporterAndPostgresGameRepoEndToEnd()
+    {
+        if (!IsDockerAvailable()) return;
+
+        await using var pg = new PostgreSqlBuilder("postgres:17-alpine").Build();
+        await pg.StartAsync();
+
+        await using var ds = new NpgsqlDataSourceBuilder(pg.GetConnectionString()).Build();
+        var migrationsDir = RepoPath("api", "migrations");
+        var glyphSet = GlyphSet.LoadFromFile(RepoPath("glyphs", "glyph-set.json"));
+
+        // 1. Concurrent Migrator calls serialize cleanly via pg_advisory_lock
+        var m1 = Migrator.ApplyAsync(ds, migrationsDir);
+        var m2 = Migrator.ApplyAsync(ds, migrationsDir);
+        var results = await Task.WhenAll(m1, m2);
+        Assert.Equal(1, results[0].Count + results[1].Count);
+        Assert.Empty(await Migrator.ApplyAsync(ds, migrationsDir));
+
+        // 2. Import 2 puzzles (yesterday + today in UTC)
+        var utcNow = new DateTime(2026, 12, 12, 12, 0, 0, DateTimeKind.Utc);
+        var manifest = PuzzleImporter.ParseManifest("""
+            {
+              "glyphSetVersion": 1,
+              "scoringVersion": 1,
+              "puzzles": [
+                {
+                  "number": 1,
+                  "publishDate": "2026-12-11",
+                  "heard": "Qu'eau fit, hors thé ?",
+                  "answer": "Coffee or tea?",
+                  "accepted": ["coffee or tea"],
+                  "clipId": "clip1",
+                  "slots": [
+                    { "onset": "k", "nucleus": "o", "rhythm": "long", "contour": 0.45 },
+                    { "onset": "f", "nucleus": "i", "rhythm": "short", "contour": 0.55 }
+                  ]
+                },
+                {
+                  "number": 2,
+                  "publishDate": "2026-12-13",
+                  "heard": "Deux chats d'eau.",
+                  "answer": "The shadow",
+                  "accepted": ["the shadow"],
+                  "clipId": "clip2",
+                  "slots": [
+                    { "onset": "d", "nucleus": "ə", "rhythm": "short", "contour": 0.40 },
+                    { "onset": "ʃ", "nucleus": "a", "rhythm": "long", "contour": 0.75 }
+                  ]
+                }
+              ]
+            }
+            """);
+
+        var imp = await PuzzleImporter.ImportAsync(ds, manifest, glyphSet, utcNow, audioDir: null);
+        Assert.Equal(2, imp.ImportedCount);
+
+        // 3. At 12:00 UTC on 2026-12-12, UTC+14 is already 2026-12-13, so puzzle #2 is FROZEN!
+        // Editing slots on frozen puzzle #2 fails loudly
+        var slotEdit = manifest with
+        {
+            Puzzles = [manifest.Puzzles[0], manifest.Puzzles[1] with { Slots = [manifest.Puzzles[1].Slots[0]] }]
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            PuzzleImporter.ImportAsync(ds, slotEdit, glyphSet, utcNow, audioDir: null, allowFix: true));
+
+        // Editing accepted on frozen puzzle #2 fails without --fix, succeeds with --fix + writes audit row
+        var altEdit = manifest with
+        {
+            Puzzles = [manifest.Puzzles[0], manifest.Puzzles[1] with { Accepted = ["the shadow", "a shadow"] }]
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            PuzzleImporter.ImportAsync(ds, altEdit, glyphSet, utcNow, audioDir: null, allowFix: false));
+
+        var fixedRes = await PuzzleImporter.ImportAsync(ds, altEdit, glyphSet, utcNow, audioDir: null, allowFix: true);
+        Assert.Equal(1, fixedRes.FixedCount);
+
+        await using (var auditCmd = ds.CreateCommand("SELECT COUNT(*)::int FROM import_audit WHERE puzzle_number = 2;"))
+        {
+            Assert.Equal(1, (int)(await auditCmd.ExecuteScalarAsync() ?? 0));
+        }
+
+        // 4. Full PostgresGameRepo gameplay, glyph reload, recovery restore, SQL reveal & leaderboard
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var repo = new PostgresGameRepo(ds, cache, NullLogger<PostgresGameRepo>.Instance);
+
+        var today = new DateOnly(2026, 12, 12);
+        var p1 = (await repo.GetPuzzleByNumberAsync(1, today, allowFuture: false))!;
+        var player = await repo.EnsurePlayerAsync(null);
+        Assert.Equal(DisplayNameStatus.Ok, (await repo.SetDisplayNameAsync(player.Id, "Montagnard")).Status);
+
+        var code = await repo.IssueRecoveryCodeAsync(player.Id);
+        Assert.Equal(player.Id, await repo.RestorePlayerByRecoveryCodeAsync(code));
+
+        // Glyph submission persists input + feedback for full reload hydration
+        var gRes = await repo.SubmitGlyphsAsync(player.Id, p1, [new SlotInput("k", "o", null), new SlotInput("p", "i", null)], glyphSet);
+        Assert.Equal(200, gRes.Altitude);
+        var snap = await repo.GetSessionSnapshotAsync(player.Id, p1);
+        Assert.Single(snap.GlyphHistory);
+        Assert.Equal("koh", snap.GlyphHistory[0][0].SoundHint);
+        Assert.Equal("k", snap.LastSlots![0].Onset);
+
+        // Solve -> SQL solve_ms populated, appears on leaderboard
+        var solved = await repo.SubmitAnswerAsync(player.Id, p1, "Coffee or tea?");
+        Assert.True(solved.Solved);
+        Assert.Equal(960, solved.Altitude); // 200 (slot 0 on check 0) + 200*0.8 (unclaimed slot 1) + 600 = 960
+
+        var board = await repo.GetLeaderboardAsync(1, player.Id);
+        Assert.Single(board.Top);
+        Assert.Equal("Montagnard", board.Top[0].DisplayName);
+        Assert.NotNull(board.Top[0].SolveMs);
+
+        // SQL reveal rule: puzzle #1 (2026-12-11) reveals on 2026-12-12; puzzle #2 (2026-12-13) returns null
+        Assert.NotNull(await repo.GetArchiveRevealAsync(1, today, player.Id));
+        Assert.Null(await repo.GetArchiveRevealAsync(2, today, player.Id));
+    }
+}
