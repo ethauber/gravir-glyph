@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using GravirGlyph.Api.Db;
 using GravirGlyph.Api.Glyphs;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,6 +11,19 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace GravirGlyph.Api.Tests;
+
+internal sealed class TestRemoteIpStartupFilter(IPAddress? remoteIp) : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (ctx, nextMiddleware) =>
+        {
+            ctx.Connection.RemoteIpAddress = remoteIp;
+            await nextMiddleware();
+        });
+        next(app);
+    };
+}
 
 internal sealed class AdjustableTimeProvider(DateTimeOffset utcNow) : TimeProvider
 {
@@ -27,8 +41,9 @@ public sealed class ApiTestFixture : IDisposable
     public DateOnly UtcToday { get; } = new(2026, 12, 12);
     internal AdjustableTimeProvider Clock { get; }
 
-    public ApiTestFixture(bool localAdminMode = false)
+    public ApiTestFixture(bool localAdminMode = false, IPAddress? remoteIp = null, bool useNullRemoteIp = false)
     {
+        var effectiveIp = useNullRemoteIp ? null : (remoteIp ?? IPAddress.Loopback);
         Clock = new AdjustableTimeProvider(FixedUtcNow);
         TempManifestPath = Path.GetTempFileName();
         var yesterday = UtcToday.AddDays(-1).ToString("yyyy-MM-dd");
@@ -95,6 +110,7 @@ public sealed class ApiTestFixture : IDisposable
             {
                 services.RemoveAll<TimeProvider>();
                 services.AddSingleton<TimeProvider>(Clock);
+                services.AddSingleton<IStartupFilter>(new TestRemoteIpStartupFilter(effectiveIp));
             });
         });
     }
@@ -138,13 +154,24 @@ public class EndpointIntegrationTests
     }
 
     [Fact]
-    public async Task SpoofedFutureDateCannotUnlockArchiveOrHistoryReveals()
+    public async Task SpoofedFutureDateAndUnplayedArchiveCannotLeakAnswers()
     {
         using var fx = new ApiTestFixture();
         using var client = fx.CreateCookieClient();
         var tomorrow = fx.UtcToday.AddDays(1).ToString("yyyy-MM-dd");
 
-        // Yesterday (#1) reveals normally
+        // Unplayed past puzzle (#1) MUST return 404 so overall/past leaderboards cannot be farmed
+        var unplayedArchive = await client.GetAsync("/api/archive/1");
+        Assert.Equal(HttpStatusCode.NotFound, unplayedArchive.StatusCode);
+
+        // In-progress past puzzle (#1) STILL returns 404
+        await client.PostAsJsonAsync("/api/puzzles/1/answer", new AnswerRequest("wrong guess"));
+        var inProgressArchive = await client.GetAsync("/api/archive/1");
+        Assert.Equal(HttpStatusCode.NotFound, inProgressArchive.StatusCode);
+
+        // Once completed (summited or gave up), past puzzle (#1) reveals normally
+        var solvePast = await client.PostAsJsonAsync("/api/puzzles/1/answer", new AnswerRequest("Coffee or tea?"));
+        Assert.Equal(HttpStatusCode.OK, solvePast.StatusCode);
         var pastReveal = await client.GetAsync("/api/archive/1");
         Assert.Equal(HttpStatusCode.OK, pastReveal.StatusCode);
 
@@ -160,8 +187,7 @@ public class EndpointIntegrationTests
         Assert.Equal(HttpStatusCode.OK, histRes.StatusCode);
         var hist = await histRes.Content.ReadFromJsonAsync<HistoryResponse>(JsonOpts);
         Assert.NotNull(hist);
-        var entry = Assert.Single(hist!.Entries);
-        Assert.Equal(2, entry.Number);
+        var entry = hist!.Entries.Single(e => e.Number == 2);
         Assert.Null(entry.Answer);
         Assert.Null(entry.Heard);
     }
@@ -310,7 +336,26 @@ public class EndpointIntegrationTests
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/admin/puzzles/3")).StatusCode);
         }
 
-        // Local admin fixture: unlocks future puzzle #3, preview, and reset
+        // Non-loopback remote IP MUST be rejected (fail-closed) even when LOCAL_ADMIN_MODE=true
+        using (var remoteFx = new ApiTestFixture(localAdminMode: true, remoteIp: IPAddress.Parse("203.0.113.10")))
+        using (var client = remoteFx.CreateCookieClient())
+        {
+            var health = await client.GetFromJsonAsync<HealthResponse>("/api/health", JsonOpts);
+            Assert.False(health!.LocalAdmin);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/admin/puzzles/3")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync("/api/admin/puzzles/3/reset", null)).StatusCode);
+        }
+
+        // Null RemoteIpAddress MUST also fail closed
+        using (var nullIpFx = new ApiTestFixture(localAdminMode: true, useNullRemoteIp: true))
+        using (var client = nullIpFx.CreateCookieClient())
+        {
+            var health = await client.GetFromJsonAsync<HealthResponse>("/api/health", JsonOpts);
+            Assert.False(health!.LocalAdmin);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/admin/puzzles/3")).StatusCode);
+        }
+
+        // Local admin fixture on loopback IP: unlocks future puzzle #3, preview, and reset
         using (var adminFx = new ApiTestFixture(localAdminMode: true))
         using (var client = adminFx.CreateCookieClient())
         {

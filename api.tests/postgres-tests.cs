@@ -191,13 +191,16 @@ public class PostgresIntegrationTests
         Assert.Equal("Montagnard", board.Top[0].DisplayName);
         Assert.NotNull(board.Top[0].SolveMs);
 
-        // SQL reveal rule: puzzle #1 (2026-12-11) reveals on 2026-12-12; puzzle #2 (2026-12-13) returns null
+        // SQL reveal rule: puzzle #1 (2026-12-11) reveals for player who completed it,
+        // returns null for anonymous/unplayed caller, and puzzle #2 (2026-12-13) returns null
         Assert.NotNull(await repo.GetArchiveRevealAsync(1, today, player.Id));
+        Assert.Null(await repo.GetArchiveRevealAsync(1, today, null));
         Assert.Null(await repo.GetArchiveRevealAsync(2, today, player.Id));
 
         // 5. Glyph cap boundary in Postgres: checks beyond 50 keep exact count & latest slots without growing events
         var p2 = (await repo.GetPuzzleByNumberAsync(2, new DateOnly(2026, 12, 13), allowFuture: false))!;
         var capPlayer = await repo.EnsurePlayerAsync(null);
+        Assert.Null(await repo.GetArchiveRevealAsync(1, today, capPlayer.Id));
         var filler = new[] { new SlotInput("p", "i", null), new SlotInput("p", "i", null) };
         for (var i = 0; i < 51; i++)
             await repo.SubmitGlyphsAsync(capPlayer.Id, p2, filler, glyphSet);
@@ -232,15 +235,16 @@ public class PostgresIntegrationTests
             await v1Cmd.ExecuteNonQueryAsync();
         }
 
-        // capPlayer gives up on #2 after 52 glyph checks -> appears on #2 leaderboard (Summited = false) + overall
+        // capPlayer gives up on #2 after 51 identical filler checks + 1 distinct match (slot 0 at 0.4 decay = 80 m;
+        // duplicate fillers count as 1 distinct attempt, so 2 distinct attempts earn 100 m effort floor -> exact 100 m)
         var giveUpRes = await repo.GiveUpAsync(capPlayer.Id, p2);
         Assert.True(giveUpRes.Allowed);
-        Assert.True(giveUpRes.Response!.Altitude >= 150);
+        Assert.Equal(100, giveUpRes.Response!.Altitude);
 
         var p2Board = await repo.GetLeaderboardAsync(2, capPlayer.Id);
         var p2Row = Assert.Single(p2Board.Top);
         Assert.False(p2Row.Summited);
-        Assert.Equal(giveUpRes.Response.Altitude, p2Row.Altitude);
+        Assert.Equal(100, p2Row.Altitude);
 
         var overall = await repo.GetOverallLeaderboardAsync(player.Id);
         Assert.Equal(3, overall.Top.Count);
@@ -252,10 +256,12 @@ public class PostgresIntegrationTests
         Assert.Equal(0, overall.Top[2].Summits);
         Assert.Equal(1, overall.Top[2].AscentsPlayed);
 
-        // Local admin reset clears session cleanly
+        // Local admin reset clears session & invalidates cached overall leaderboard
         await repo.ResetSessionAsync(capPlayer.Id, 2);
         var afterReset = await repo.GetSessionSnapshotAsync(capPlayer.Id, p2);
         Assert.Equal(0, afterReset.Altitude);
         Assert.False(afterReset.GaveUp);
+        var overallAfterReset = await repo.GetOverallLeaderboardAsync(player.Id);
+        Assert.Equal(2, overallAfterReset.Top.Count);
     }
 }

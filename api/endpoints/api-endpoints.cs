@@ -124,8 +124,7 @@ public static class ApiEndpointExtensions
     private static bool IsLoopbackRequest(HttpContext ctx)
     {
         var ip = ctx.Connection.RemoteIpAddress;
-        // WebApplicationFactory TestServer leaves RemoteIpAddress null in-process.
-        return ip is null || IPAddress.IsLoopback(ip);
+        return ip is not null && IPAddress.IsLoopback(ip);
     }
 
     private static void MapHealthAndGlyphEndpoints(this WebApplication app)

@@ -285,6 +285,14 @@ public class AltitudeCalculatorTests
         Assert.Equal(150, AltitudeCalculator.ComputeEffortFloor(5_000, 3));
         Assert.Equal(150, AltitudeCalculator.ComputeEffortFloor(5_000, 7));
     }
+
+    [Fact]
+    public void LegacyScoringVersionOneKeepsFlat1000PeakAndZeroEffortFloor()
+    {
+        Assert.Equal(1000, AltitudeCalculator.MaxAltitudeForSlots(5, AltitudeCalculator.LegacyVersion));
+        Assert.Equal(1000, AltitudeCalculator.Compute(4, [], [Eval(true)], elapsedMs: 60_000, listens: 10, scoringVersion: AltitudeCalculator.LegacyVersion));
+        Assert.Equal(0, AltitudeCalculator.Compute(4, [], [Eval(false), Eval(false), Eval(false)], elapsedMs: 30_000, scoringVersion: AltitudeCalculator.LegacyVersion));
+    }
 }
 
 public class PlayerAuthTests
@@ -410,12 +418,13 @@ public class GameRepoBehaviorTests
             Assert.NotNull(p1);
             Assert.NotNull(p2);
 
-            // Reveal rule: yesterday (#1) is revealed; today (#2) returns null (404)
-            Assert.NotNull(await repo.GetArchiveRevealAsync(1, today, null));
+            // Reveal rule: unauthenticated or uncompleted past puzzle (#1) returns null (404)
+            Assert.Null(await repo.GetArchiveRevealAsync(1, today, null));
             Assert.Null(await repo.GetArchiveRevealAsync(2, today, null));
 
             // Player plays yesterday + today, sets name, issues recovery code, restores
             var player = await repo.EnsurePlayerAsync(null);
+            Assert.Null(await repo.GetArchiveRevealAsync(1, today, player.Id));
             var nameRes = await repo.SetDisplayNameAsync(player.Id, "Alpiniste");
             Assert.Equal(DisplayNameStatus.Ok, nameRes.Status);
 
@@ -433,9 +442,15 @@ public class GameRepoBehaviorTests
             Assert.True(ans1.Solved);
             Assert.Equal(1000, ans1.Altitude);
 
+            // Now that player completed yesterday (#1), archive reveals #1 for player, still 404 for other player
+            Assert.NotNull(await repo.GetArchiveRevealAsync(1, today, player.Id));
+            Assert.Null(await repo.GetArchiveRevealAsync(1, today, other.Id));
+
             var ans2 = await repo.SubmitAnswerAsync(player.Id, p2!, "The shadow");
             Assert.True(ans2.Solved);
             Assert.Equal(1000, ans2.Altitude);
+            // Today (#2) STILL does not reveal via archive even after solving
+            Assert.Null(await repo.GetArchiveRevealAsync(2, today, player.Id));
 
             var me = await repo.GetMeProfileAsync(player.Id, today);
             Assert.Equal("Alpiniste", me.DisplayName);
@@ -670,6 +685,42 @@ public class GameRepoBehaviorTests
             Assert.Equal(PostgresGameRepo.MaxSnapshotGlyphHistory, snap.GlyphHistory.Count);
             Assert.Equal("d", snap.LastSlots![0].Onset);
             Assert.Equal("duh", snap.GlyphHistory[^1][0].SoundHint);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task DuplicateJunkChecksAndGuessesDoNotFarmEffortFloor()
+    {
+        var (repo, tmp) = CreateRepo();
+        try
+        {
+            var glyphSet = LoadRepoGlyphSet();
+            var today = new DateOnly(2026, 12, 12);
+            var p2 = (await repo.GetPuzzleByNumberAsync(2, today, allowFuture: false))!;
+            var player = await repo.EnsurePlayerAsync(null);
+
+            // Submitting the exact same junk glyph input 5 times in <15s counts as 1 distinct attempt => 0 m!
+            var junk = new[] { new SlotInput("p", "i", null), new SlotInput(null, null, null) };
+            for (var i = 0; i < 5; i++)
+            {
+                var r = await repo.SubmitGlyphsAsync(player.Id, p2, junk, glyphSet);
+                Assert.Equal(0, r.Altitude);
+            }
+
+            // Repeating the same wrong answer text 4 times adds only 1 more distinct attempt (total 2 => 100 m, not 150 m)
+            for (var i = 0; i < 4; i++)
+            {
+                var r = await repo.SubmitAnswerAsync(player.Id, p2, "not even close");
+                Assert.Equal(100, r.Altitude);
+            }
+
+            // A 3rd distinct attempt raises the floor to 150 m
+            var third = await repo.SubmitAnswerAsync(player.Id, p2, "something else");
+            Assert.Equal(150, third.Altitude);
         }
         finally
         {
