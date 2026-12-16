@@ -5,16 +5,24 @@ using GravirGlyph.Api.Db;
 using GravirGlyph.Api.Glyphs;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace GravirGlyph.Api.Tests;
+
+internal sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => utcNow;
+}
 
 public sealed class ApiTestFixture : IDisposable
 {
     public string TempManifestPath { get; }
     public WebApplicationFactory<Program> Factory { get; }
-    public DateOnly UtcToday { get; } = DateOnly.FromDateTime(DateTime.UtcNow);
+    // Fixed at 2026-12-12 12:00 UTC so UTC+14 is deterministically 2026-12-13 regardless of wall clock.
+    public DateTimeOffset FixedUtcNow { get; } = new(2026, 12, 12, 12, 0, 0, TimeSpan.Zero);
+    public DateOnly UtcToday { get; } = new(2026, 12, 12);
 
     public ApiTestFixture()
     {
@@ -78,6 +86,11 @@ public sealed class ApiTestFixture : IDisposable
             builder.UseSetting("GLYPH_SET_PATH", glyphPath);
             builder.UseSetting("PUZZLES_PATH", TempManifestPath);
             builder.UseSetting("ALLOW_FUTURE_PUZZLES", "false");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<TimeProvider>();
+                services.AddSingleton<TimeProvider>(new FixedTimeProvider(FixedUtcNow));
+            });
         });
     }
 

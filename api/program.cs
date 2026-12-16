@@ -98,6 +98,7 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 
 builder.Services.AddMemoryCache();
 builder.Services.AddOpenApi();
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(glyphSet);
 builder.Services.AddSingleton(new ApiRuntimeOptions(sessionKey, allowFuturePuzzles, builder.Environment.IsDevelopment()));
 

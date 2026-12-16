@@ -10,14 +10,24 @@ using Xunit;
 
 namespace GravirGlyph.Api.Tests;
 
-/// <summary>
-/// Full Postgres 17 integration tests via Testcontainers (migrations, advisory lock concurrency,
-/// importer UTC+14 freeze &amp; --fix audit, SQL reveal rule, session glyph replay, and leaderboard).
-/// Skips cleanly when Docker is not running in the local environment.
-/// </summary>
-public class PostgresIntegrationTests
+public sealed class DockerFactAttribute : FactAttribute
 {
-    private static bool IsDockerAvailable()
+    private static readonly Lazy<bool> DockerUp = new(CheckDocker);
+
+    public DockerFactAttribute()
+    {
+        var required = string.Equals(Environment.GetEnvironmentVariable("REQUIRE_DOCKER_TESTS"), "1", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Environment.GetEnvironmentVariable("REQUIRE_DOCKER_TESTS"), "true", StringComparison.OrdinalIgnoreCase);
+
+        if (!required && !DockerUp.Value)
+        {
+            Skip = "Docker daemon is not running (set REQUIRE_DOCKER_TESTS=1 to fail instead of skipping).";
+        }
+    }
+
+    public static bool IsDockerAvailable() => DockerUp.Value;
+
+    private static bool CheckDocker()
     {
         try
         {
@@ -30,7 +40,11 @@ public class PostgresIntegrationTests
                 UseShellExecute = false,
             });
             if (proc is null) return false;
-            proc.WaitForExit(3000);
+            if (!proc.WaitForExit(3000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+                return false;
+            }
             return proc.ExitCode == 0;
         }
         catch
@@ -38,14 +52,24 @@ public class PostgresIntegrationTests
             return false;
         }
     }
+}
 
+/// <summary>
+/// Full Postgres 17 integration tests via Testcontainers (migrations, advisory lock concurrency,
+/// importer UTC+14 freeze &amp; --fix audit, SQL reveal rule, session glyph replay, and leaderboard).
+/// Visibly skipped locally when Docker is down; hard-fails in CI when REQUIRE_DOCKER_TESTS=1.
+/// </summary>
+public class PostgresIntegrationTests
+{
     private static string RepoPath(params string[] parts) =>
         Path.GetFullPath(Path.Combine([AppContext.BaseDirectory, "..", "..", "..", "..", .. parts]));
 
-    [Fact]
+    [DockerFact]
     public async Task MigrationsImporterAndPostgresGameRepoEndToEnd()
     {
-        if (!IsDockerAvailable()) return;
+        Assert.True(
+            DockerFactAttribute.IsDockerAvailable(),
+            "Docker daemon is required because REQUIRE_DOCKER_TESTS=1 is set.");
 
         await using var pg = new PostgreSqlBuilder("postgres:17-alpine").Build();
         await pg.StartAsync();
