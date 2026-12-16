@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
+  type AdminPuzzlePreview,
   type AnswerResponse,
   type ConsonantGlyph,
   type GiveUpResponse,
@@ -16,7 +17,7 @@ import { playPhonemeSound } from "./audio/phoneme-synth";
 import { HowToPlayModal } from "./components/how-to-play-modal";
 import { LeaderboardModal } from "./components/leaderboard-modal";
 import { LogbookModal } from "./components/logbook-modal";
-import { ascentPath, parseAscentNumber } from "./game/ascent-route";
+import { ascentPath, localDateIso, parseAscentNumber } from "./game/ascent-route";
 import { padAttemptWords, revealedWordCount } from "./game/word-progress";
 import { ConsonantSvg, VowelSvg } from "./glyphs/glyph-svg";
 
@@ -57,6 +58,9 @@ export function App() {
 
   const [showBoard, setShowBoard] = useState(false);
   const [showLogbook, setShowLogbook] = useState(false);
+  const [localAdmin, setLocalAdmin] = useState(false);
+  const [adminPreview, setAdminPreview] = useState<AdminPuzzlePreview | null>(null);
+  const [adminBusy, setAdminBusy] = useState(false);
   const [showHowTo, setShowHowTo] = useState(() => {
     try {
       return !localStorage.getItem(HOWTO_STORAGE_KEY);
@@ -67,10 +71,11 @@ export function App() {
 
   // Read-only boot path: never mints cookies or consumes player-write rate limit on page load.
   useEffect(() => {
-    Promise.all([api.getGlyphSet(), api.listPuzzles()])
-      .then(([set, list]) => {
+    Promise.all([api.getGlyphSet(), api.listPuzzles(), api.getHealth().catch(() => null)])
+      .then(([set, list, health]) => {
         setGlyphSet(set);
         setAvailablePuzzles(list);
+        setLocalAdmin(Boolean(health?.localAdmin));
       })
       .catch((err: unknown) => {
         setLoadError(err instanceof Error ? err.message : "Failed to initialize game.");
@@ -104,6 +109,7 @@ export function App() {
         setAnswerText("");
         setAnswerError(null);
         setConfirmGiveUp(false);
+        setAdminPreview(null);
 
         const sess = loaded.session;
         if (sess) {
@@ -252,6 +258,36 @@ export function App() {
     }
   };
 
+  const handleAdminPeek = async () => {
+    if (!puzzle) return;
+    if (adminPreview && adminPreview.number === puzzle.number) {
+      setAdminPreview(null);
+      return;
+    }
+    setAdminBusy(true);
+    try {
+      setAdminPreview(await api.adminPreviewPuzzle(puzzle.number));
+    } catch (err: unknown) {
+      setAnswerError(err instanceof Error ? err.message : "Could not load admin preview.");
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handleAdminReset = async () => {
+    if (!puzzle) return;
+    setAdminBusy(true);
+    try {
+      await api.adminResetSession(puzzle.number);
+      setAdminPreview(null);
+      setReloadTick((t) => t + 1);
+    } catch (err: unknown) {
+      setAnswerError(err instanceof Error ? err.message : "Could not reset ascent.");
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
   if (loadError) {
     return (
       <main className="shell">
@@ -284,6 +320,8 @@ export function App() {
       ? availablePuzzles[currentIdx + 1]
       : null;
 
+  const todayIso = localDateIso();
+  const maxAltitude = puzzle.maxAltitude || 1000;
   const isVowelPart = active.part === "nucleus";
 
   return (
@@ -296,6 +334,51 @@ export function App() {
         onSelectAscent={navigateToAscent}
         onClose={closeLogbook}
       />
+
+      {localAdmin && (
+        <section className="admin-bar" aria-label="Local admin controls">
+          <div className="admin-bar-row">
+            <span className="admin-badge">
+              🛠 Local Admin · {availablePuzzles.length} ascents unlocked
+              {puzzle.date > todayIso ? " (future)" : ""}
+            </span>
+            <div className="admin-actions">
+              <button
+                type="button"
+                className="btn-toggle"
+                disabled={adminBusy}
+                onClick={handleAdminPeek}
+              >
+                {adminPreview ? "Hide answer" : "Peek answer"}
+              </button>
+              <button
+                type="button"
+                className="btn-toggle"
+                disabled={adminBusy}
+                onClick={handleAdminReset}
+              >
+                Reset ascent
+              </button>
+            </div>
+          </div>
+          {adminPreview && (
+            <div className="admin-preview">
+              <div>
+                <strong>Heard:</strong> « {adminPreview.heard} » · <strong>Answer:</strong>{" "}
+                {adminPreview.answer}
+              </div>
+              <div className="muted small">
+                Accepted: {adminPreview.accepted.join(", ")} · Slots:{" "}
+                {adminPreview.slots
+                  .map((s) =>
+                    [s.onset, s.nucleus, s.coda].filter(Boolean).join("")
+                  )
+                  .join(" | ")}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       <header className="topbar">
         <div>
@@ -351,6 +434,7 @@ export function App() {
                   {availablePuzzles.map((p) => (
                     <option key={p.number} value={p.number}>
                       Ascent #{p.number}
+                      {localAdmin ? ` · ${p.date}${p.date > todayIso ? " ★" : ""}` : ""}
                     </option>
                   ))}
                 </select>
@@ -371,13 +455,17 @@ export function App() {
             <span className="subtitle">· {puzzle.date}</span>
           </div>
         </div>
-        <div className="altitude-box" aria-label={`Altitude ${altitude} metres`}>
+        <div className="altitude-box" aria-label={`Altitude ${altitude} of ${maxAltitude} metres`}>
           <div className="altitude-val">
             {solvedResponse ? "▲ " : gaveUpReveal ? "△ " : ""}
             {altitude} m
+            <span className="altitude-peak"> / {maxAltitude} m</span>
           </div>
           <div className="altitude-bar">
-            <div className="altitude-fill" style={{ width: `${Math.min(100, altitude / 10)}%` }} />
+            <div
+              className="altitude-fill"
+              style={{ width: `${Math.min(100, (altitude / maxAltitude) * 100)}%` }}
+            />
           </div>
         </div>
       </header>
@@ -447,15 +535,20 @@ export function App() {
                 </p>
                 <p className="summit-answer">Answer: {gaveUpReveal.answer}</p>
               </div>
-              {nextPuzzle && (
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={() => navigateToAscent(nextPuzzle.number)}
-                >
-                  Ascent #{nextPuzzle.number} →
+              <div className="summit-actions">
+                <button type="button" className="btn-toggle" onClick={() => setShowBoard(true)}>
+                  🏆 Leaderboard
                 </button>
-              )}
+                {nextPuzzle && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => navigateToAscent(nextPuzzle.number)}
+                  >
+                    Ascent #{nextPuzzle.number} →
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         ) : (

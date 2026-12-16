@@ -1,6 +1,7 @@
 import { localDateIso } from "../game/ascent-route";
 import type { components } from "./schema";
 
+export type HealthResponse = components["schemas"]["HealthResponse"];
 export type GlyphSetData = components["schemas"]["GlyphSetData"];
 export type ConsonantGlyph = components["schemas"]["ConsonantGlyph"];
 export type VowelGlyph = components["schemas"]["VowelGlyph"];
@@ -16,6 +17,8 @@ export type GiveUpResponse = components["schemas"]["GiveUpResponse"];
 export type PlayerProfile = components["schemas"]["PlayerProfile"];
 export type RecoveryCodeResponse = components["schemas"]["RecoveryCodeResponse"];
 export type LeaderboardResponse = components["schemas"]["LeaderboardResponse"];
+export type OverallLeaderboardResponse = components["schemas"]["OverallLeaderboardResponse"];
+export type AdminPuzzlePreview = components["schemas"]["AdminPuzzlePreview"];
 export type MeProfileResponse = components["schemas"]["MeProfileResponse"];
 export type HistoryResponse = components["schemas"]["HistoryResponse"];
 export type ArchiveRevealResponse = components["schemas"]["ArchiveRevealResponse"];
@@ -65,6 +68,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 const dateParam = () => `date=${encodeURIComponent(localDateIso())}`;
 
 export const api = {
+  getHealth: () => requestJson<HealthResponse>("/api/health"),
   getGlyphSet: () => requestJson<GlyphSetData>("/api/glyphs/set"),
   issueRecoveryCode: () => requestJson<RecoveryCodeResponse>("/api/player/recovery", { method: "POST" }),
   restorePlayer: (code: string) =>
@@ -104,6 +108,7 @@ export const api = {
 
   getLeaderboard: (number: number) =>
     requestJson<LeaderboardResponse>(`/api/puzzles/${number}/leaderboard?${dateParam()}`),
+  getOverallLeaderboard: () => requestJson<OverallLeaderboardResponse>("/api/leaderboard/overall"),
   getMe: () => requestJson<MeProfileResponse>(`/api/me?${dateParam()}`),
   getHistory: (before?: number, limit = 30) => {
     const q = before ? `&before=${before}&limit=${limit}` : `&limit=${limit}`;
@@ -111,4 +116,13 @@ export const api = {
   },
   getArchiveReveal: (number: number) =>
     requestJson<ArchiveRevealResponse>(`/api/archive/${number}?${dateParam()}`),
+  adminPreviewPuzzle: (number: number) =>
+    requestJson<AdminPuzzlePreview>(`/api/admin/puzzles/${number}`),
+  adminResetSession: async (number: number) => {
+    const res = await fetch(`/api/admin/puzzles/${number}/reset`, {
+      method: "POST",
+      credentials: "same-origin",
+    });
+    if (!res.ok) throw new ApiError(res.status, await parseErrorMessage(res));
+  },
 };
