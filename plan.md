@@ -65,12 +65,11 @@ Managed via numbered SQL files in `api/migrations/` applied in a transaction at 
 ## 4. API & Auth
 
 - **Anonymous identity:** Signed `gg_player` cookie (`HttpOnly; Secure; SameSite=Lax`, 1-year rolling). Optional 128-bit recovery code (shown once, stored as SHA-256 hash) to link another device. Optional display name (defaults to `Grimpeur #<id>`). No emails, passwords, or stored IPs.
-- **Rate limits (per IP, IPv6 `/64`-bucketed):** 120/min global, 5/min on `/api/player/restore`, 15/min on player write routes (`/api/player`, `/api/player/recovery`, `/api/player/name`), 20/min on `/api/answer`. **Must configure ASP.NET `UseForwardedHeaders()` trusting Caddy's Docker network** so clients aren't all rate-limited under Caddy's IP. Read endpoints never mint player rows.
+- **Rate limits (per IP, IPv6 `/64`-bucketed):** 120/min global, 5/min on `/api/player/restore`, 15/min on player write routes (`/api/player/recovery`, `/api/player/name`), 40/min for minting new cookieless players, 20/min on `/api/answer`. **Must configure ASP.NET `UseForwardedHeaders()` trusting Caddy's Docker network** so clients aren't all rate-limited under Caddy's IP. Read endpoints never mint player rows.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/health` | Liveness |
-| POST | `/api/player` | Idempotent anonymous player + cookie |
 | POST | `/api/player/recovery` | Issue new recovery code (invalidates previous) |
 | POST | `/api/player/restore` | `{code}` → attach cookie to existing player |
 | PUT | `/api/player/name` | Set display name |

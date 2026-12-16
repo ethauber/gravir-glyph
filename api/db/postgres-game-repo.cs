@@ -169,7 +169,7 @@ public sealed class PostgresGameRepo(
             session.Altitude,
             session.Summited,
             session.GaveUp,
-            state.TotalGlyphChecks,
+            Math.Max(session.GlyphChecks, state.TotalGlyphChecks),
             state.AllGlyphFeedback,
             state.LastSlots,
             state.Answers,
@@ -224,16 +224,37 @@ public sealed class PostgresGameRepo(
             newAltitude = Math.Max(session.Altitude, AltitudeCalculator.Compute(puzzle.Slots.Count, preChecks, state.AnswerEvals));
 
             await using var upd = new NpgsqlCommand(
-                "UPDATE sessions SET altitude = $2 WHERE id = $1;", conn, tx);
+                "UPDATE sessions SET altitude = $2, glyph_checks = glyph_checks + 1 WHERE id = $1;", conn, tx);
             upd.Parameters.AddWithValue(session.Id);
             upd.Parameters.AddWithValue(newAltitude);
             await upd.ExecuteNonQueryAsync();
         }
 
-        // Cap persisted glyph events per session to prevent unbounded row growth while keeping unlimited UI checks.
-        if (!session.Summited && !session.GaveUp && state.TotalGlyphChecks < MaxStoredGlyphEvents)
+        // Cap persisted glyph rows per session at MaxStoredGlyphEvents; once at cap, overwrite the latest
+        // glyph event so `lastSlots` and latest feedback still survive reload without unbounded DB growth.
+        if (!session.Summited && !session.GaveUp)
         {
-            await InsertEventAsync(conn, tx, session.Id, "glyphs", payloadJson, newAltitude);
+            if (state.TotalGlyphChecks < MaxStoredGlyphEvents)
+            {
+                await InsertEventAsync(conn, tx, session.Id, "glyphs", payloadJson, newAltitude);
+            }
+            else
+            {
+                await using var replaceLatest = new NpgsqlCommand("""
+                    UPDATE events
+                    SET payload = $2, altitude_after = $3, at = now()
+                    WHERE id = (
+                        SELECT id FROM events
+                        WHERE session_id = $1 AND kind = 'glyphs'
+                        ORDER BY id DESC
+                        LIMIT 1
+                    );
+                    """, conn, tx);
+                replaceLatest.Parameters.AddWithValue(session.Id);
+                replaceLatest.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = payloadJson });
+                replaceLatest.Parameters.AddWithValue(newAltitude);
+                await replaceLatest.ExecuteNonQueryAsync();
+            }
         }
         await tx.CommitAsync();
 
@@ -485,7 +506,7 @@ public sealed class PostgresGameRepo(
                 s.altitude,
                 s.summited,
                 s.gave_up,
-                (SELECT COUNT(*)::int FROM events e WHERE e.session_id = s.id AND e.kind = 'glyphs') AS glyph_checks,
+                GREATEST(s.glyph_checks, (SELECT COUNT(*)::int FROM events e WHERE e.session_id = s.id AND e.kind = 'glyphs')) AS glyph_checks,
                 (SELECT COUNT(*)::int FROM events e WHERE e.session_id = s.id AND e.kind = 'answer' AND COALESCE((e.payload->>'solved')::boolean, false) = false) AS wrong_answers,
                 s.solve_ms,
                 CASE WHEN p.publish_date < $2 THEN p.heard ELSE NULL END AS revealed_heard,
@@ -708,7 +729,7 @@ public sealed class PostgresGameRepo(
     {
         var suffix = forUpdate ? " FOR UPDATE" : "";
         await using var cmd = new NpgsqlCommand($"""
-            SELECT id, started_at, summited, gave_up, altitude
+            SELECT id, started_at, summited, gave_up, altitude, glyph_checks
             FROM sessions
             WHERE player_id = $1 AND puzzle_number = $2{suffix};
             """, conn, tx);
@@ -716,7 +737,7 @@ public sealed class PostgresGameRepo(
         cmd.Parameters.AddWithValue(puzzleNumber);
         await using var r = await cmd.ExecuteReaderAsync();
         if (!await r.ReadAsync()) return null;
-        return new SessionRow(r.GetGuid(0), r.GetFieldValue<DateTimeOffset>(1), r.GetBoolean(2), r.GetBoolean(3), r.GetInt32(4));
+        return new SessionRow(r.GetGuid(0), r.GetFieldValue<DateTimeOffset>(1), r.GetBoolean(2), r.GetBoolean(3), r.GetInt32(4), r.GetInt32(5));
     }
 
     private static async Task<SessionRow> EnsureSessionAsync(
@@ -742,7 +763,7 @@ public sealed class PostgresGameRepo(
 
         var suffix = forUpdate ? " FOR UPDATE" : "";
         await using var sel = new NpgsqlCommand($"""
-            SELECT id, started_at, summited, gave_up, altitude
+            SELECT id, started_at, summited, gave_up, altitude, glyph_checks
             FROM sessions
             WHERE player_id = $1 AND puzzle_number = $2{suffix};
             """, conn, tx);
@@ -750,7 +771,7 @@ public sealed class PostgresGameRepo(
         sel.Parameters.AddWithValue(puzzleNumber);
         await using var r = await sel.ExecuteReaderAsync();
         await r.ReadAsync();
-        return new SessionRow(r.GetGuid(0), r.GetFieldValue<DateTimeOffset>(1), r.GetBoolean(2), r.GetBoolean(3), r.GetInt32(4));
+        return new SessionRow(r.GetGuid(0), r.GetFieldValue<DateTimeOffset>(1), r.GetBoolean(2), r.GetBoolean(3), r.GetInt32(4), r.GetInt32(5));
     }
 
     private static async Task InsertEventAsync(
@@ -842,7 +863,7 @@ public sealed class PostgresGameRepo(
         return new ReplayedSession(preChecks, recentHistory, lastSlots, totalChecks, evals, responses);
     }
 
-    private sealed record SessionRow(Guid Id, DateTimeOffset StartedAt, bool Summited, bool GaveUp, int Altitude);
+    private sealed record SessionRow(Guid Id, DateTimeOffset StartedAt, bool Summited, bool GaveUp, int Altitude, int GlyphChecks);
     private sealed record ArchiveStats(int TotalPlayers, double SummitPercent, int? MedianAltitude);
     private sealed record StoredGlyphPayload(IReadOnlyList<SlotInput>? Input, IReadOnlyList<SlotFeedback> Feedback);
     private sealed record StoredAnswerPayload(string Text, bool Solved, IReadOnlyList<WordFeedback> Words, int TargetWordCount);

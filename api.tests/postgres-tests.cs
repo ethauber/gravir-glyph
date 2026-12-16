@@ -196,5 +196,29 @@ public class PostgresIntegrationTests
         // SQL reveal rule: puzzle #1 (2026-12-11) reveals on 2026-12-12; puzzle #2 (2026-12-13) returns null
         Assert.NotNull(await repo.GetArchiveRevealAsync(1, today, player.Id));
         Assert.Null(await repo.GetArchiveRevealAsync(2, today, player.Id));
+
+        // 5. Glyph cap boundary in Postgres: checks beyond 50 keep exact count & latest slots without growing events
+        var p2 = (await repo.GetPuzzleByNumberAsync(2, new DateOnly(2026, 12, 13), allowFuture: false))!;
+        var capPlayer = await repo.EnsurePlayerAsync(null);
+        var filler = new[] { new SlotInput("p", "i", null), new SlotInput("p", "i", null) };
+        for (var i = 0; i < 51; i++)
+            await repo.SubmitGlyphsAsync(capPlayer.Id, p2, filler, glyphSet);
+        await repo.SubmitGlyphsAsync(capPlayer.Id, p2, [new SlotInput("d", "ə", null), new SlotInput("k", "o", null)], glyphSet);
+
+        var capSnap = await repo.GetSessionSnapshotAsync(capPlayer.Id, p2);
+        Assert.Equal(52, capSnap.GlyphChecks);
+        Assert.Equal(PostgresGameRepo.MaxSnapshotGlyphHistory, capSnap.GlyphHistory.Count);
+        Assert.Equal("d", capSnap.LastSlots![0].Onset);
+        Assert.Equal("duh", capSnap.GlyphHistory[^1][0].SoundHint);
+
+        await using (var cntCmd = ds.CreateCommand("SELECT COUNT(*)::int FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.player_id = $1 AND e.kind = 'glyphs';"))
+        {
+            cntCmd.Parameters.AddWithValue(capPlayer.Id);
+            Assert.Equal(PostgresGameRepo.MaxStoredGlyphEvents, (int)(await cntCmd.ExecuteScalarAsync() ?? 0));
+        }
+
+        var hist = await repo.GetHistoryAsync(capPlayer.Id, today, null, 10);
+        Assert.Single(hist.Entries);
+        Assert.Equal(52, hist.Entries[0].GlyphChecks);
     }
 }

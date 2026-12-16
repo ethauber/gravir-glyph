@@ -143,6 +143,11 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
                     s.AllGlyphFeedback.Add(feedback);
                     s.PreSummitGlyphChecks.Add(feedback);
                 }
+                else
+                {
+                    s.AllGlyphFeedback[^1] = feedback;
+                    s.PreSummitGlyphChecks[^1] = feedback;
+                }
                 s.Altitude = Math.Max(s.Altitude, AltitudeCalculator.Compute(puzzle.Slots.Count, s.PreSummitGlyphChecks, s.AnswerEvals));
             }
             return Task.FromResult(new GlyphSubmissionResponse(feedback, feedback.All(f => f.Solved), s.Altitude));

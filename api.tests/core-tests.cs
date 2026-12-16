@@ -539,4 +539,43 @@ public class GameRepoBehaviorTests
         Assert.Throws<DirectoryNotFoundException>(() =>
             PuzzleImporter.ValidateManifest(manifest, set, "/tmp/definitely-missing-gravir-audio-dir", requireAudioDir: true));
     }
+
+    [Fact]
+    public void MigrationChecksumNormalizesCrlfAndLfLineEndings()
+    {
+        var lf = "CREATE TABLE t (\n  id int\n);\n";
+        var crlf = "CREATE TABLE t (\r\n  id int\r\n);\r\n";
+        Assert.Equal(Migrator.ComputeChecksum(lf), Migrator.ComputeChecksum(crlf));
+    }
+
+    [Fact]
+    public async Task PreservesCheckCountAndLatestSlotsBeyondStoredEventCap()
+    {
+        var (repo, tmp) = CreateRepo();
+        try
+        {
+            var glyphSet = LoadRepoGlyphSet();
+            var today = new DateOnly(2026, 12, 12);
+            var p2 = (await repo.GetPuzzleByNumberAsync(2, today, allowFuture: false))!;
+            var player = await repo.EnsurePlayerAsync(null);
+
+            var filler = new[] { new SlotInput("p", "i", null), new SlotInput("p", "i", null) };
+            for (var i = 0; i < 54; i++)
+                await repo.SubmitGlyphsAsync(player.Id, p2, filler, glyphSet);
+
+            // 55th check uses different slots and matches slot 0
+            var finalSlots = new[] { new SlotInput("d", "ə", null), new SlotInput("k", "o", null) };
+            await repo.SubmitGlyphsAsync(player.Id, p2, finalSlots, glyphSet);
+
+            var snap = await repo.GetSessionSnapshotAsync(player.Id, p2);
+            Assert.Equal(55, snap.GlyphChecks);
+            Assert.Equal(PostgresGameRepo.MaxSnapshotGlyphHistory, snap.GlyphHistory.Count);
+            Assert.Equal("d", snap.LastSlots![0].Onset);
+            Assert.Equal("duh", snap.GlyphHistory[^1][0].SoundHint);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
 }

@@ -101,7 +101,7 @@ builder.Services.AddOpenApi();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(glyphSet);
 builder.Services.AddSingleton(new ApiRuntimeOptions(sessionKey, allowFuturePuzzles, builder.Environment.IsDevelopment()));
-builder.Services.AddSingleton(new PlayerMintLimiter(permitLimitPerMinute: 15));
+builder.Services.AddSingleton(new PlayerMintLimiter(permitLimitPerMinute: 40));
 
 if (!string.IsNullOrWhiteSpace(connString))
 {

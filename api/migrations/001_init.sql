@@ -49,6 +49,7 @@ CREATE TABLE sessions (
     altitude        int NOT NULL DEFAULT 0,
     solve_ms        int NULL,
     listens         int NOT NULL DEFAULT 0,
+    glyph_checks    int NOT NULL DEFAULT 0,
     UNIQUE (player_id, puzzle_number)
 );
 

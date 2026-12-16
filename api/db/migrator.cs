@@ -8,8 +8,11 @@ public static class Migrator
 {
     private const long MigrationAdvisoryLockKey = 8419205123456789L;
 
-    public static string ComputeChecksum(string sql) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sql)));
+    public static string ComputeChecksum(string sql)
+    {
+        var normalized = sql.Replace("\r\n", "\n").Replace("\r", "\n");
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
+    }
 
     public static async Task<IReadOnlyList<string>> ApplyAsync(NpgsqlDataSource db, string migrationsDir)
     {
