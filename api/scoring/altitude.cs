@@ -43,7 +43,7 @@ public static class AltitudeCalculator
         Math.Max(MinGlyphDecay, Math.Pow(0.8, attemptIndex));
 
     /// <summary>
-    /// Canonical signature for a glyph submission so duplicate junk checks don't farm the effort floor.
+    /// Canonical signature for a glyph submission used to collapse identical repeat checks.
     /// </summary>
     public static string GlyphInputSignature(IReadOnlyList<SlotInput> slots) =>
         string.Join("|", slots.Select(s => $"{s.Onset ?? ""}/{s.Nucleus ?? ""}/{s.Coda ?? ""}"));
