@@ -142,6 +142,7 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
             if (!s.Summited && !s.GaveUp)
             {
                 s.TotalGlyphChecks++;
+                s.DistinctGlyphInputs.Add(AltitudeCalculator.GlyphInputSignature(slots));
                 if (s.AllGlyphFeedback.Count < PostgresGameRepo.MaxStoredGlyphEvents)
                 {
                     s.AllGlyphFeedback.Add(feedback);
@@ -152,6 +153,7 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
                     s.AllGlyphFeedback[^1] = feedback;
                     s.PreSummitGlyphChecks[^1] = feedback;
                 }
+                var distinctAttempts = s.DistinctGlyphInputs.Count + s.DistinctWrongAnswers.Count;
                 s.Altitude = Math.Max(
                     s.Altitude,
                     AltitudeCalculator.Compute(
@@ -160,7 +162,9 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
                         s.AnswerEvals,
                         ElapsedMs(s),
                         s.Listens,
-                        s.TotalGlyphChecks));
+                        s.TotalGlyphChecks,
+                        distinctAttempts,
+                        s.ScoringVersion));
             }
             return Task.FromResult(new GlyphSubmissionResponse(feedback, feedback.All(f => f.Solved), s.Altitude));
         }
@@ -186,6 +190,13 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
 
             var elapsedMs = ElapsedMs(s);
             s.AnswerEvals.Add(eval);
+            if (!eval.Solved)
+            {
+                var norm = AnswerMatcher.Normalize(text);
+                if (!string.IsNullOrEmpty(norm))
+                    s.DistinctWrongAnswers.Add(norm);
+            }
+            var distinctAttempts = s.DistinctGlyphInputs.Count + s.DistinctWrongAnswers.Count;
             s.Altitude = Math.Max(
                 s.Altitude,
                 AltitudeCalculator.Compute(
@@ -194,7 +205,9 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
                     s.AnswerEvals,
                     elapsedMs,
                     s.Listens,
-                    s.TotalGlyphChecks));
+                    s.TotalGlyphChecks,
+                    distinctAttempts,
+                    s.ScoringVersion));
             var resp = new AnswerResponse(
                 eval.Solved,
                 eval.Words,
@@ -227,7 +240,11 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
                 var totalAttempts = s.TotalGlyphChecks + s.AnswerEvals.Count;
                 if (totalAttempts == 0)
                     return Task.FromResult(new GiveUpAttemptResult(false, null, "Make at least one guess or sound check before giving up."));
-                s.Altitude = Math.Max(s.Altitude, AltitudeCalculator.ComputeEffortFloor(ElapsedMs(s), totalAttempts));
+                if (s.ScoringVersion > AltitudeCalculator.LegacyVersion)
+                {
+                    var distinctAttempts = s.DistinctGlyphInputs.Count + s.DistinctWrongAnswers.Count;
+                    s.Altitude = Math.Max(s.Altitude, AltitudeCalculator.ComputeEffortFloor(ElapsedMs(s), distinctAttempts));
+                }
                 s.GaveUp = true;
             }
             return Task.FromResult(new GiveUpAttemptResult(true, new GiveUpResponse(s.Altitude, puzzle.Heard, puzzle.Answer), null));
@@ -368,8 +385,14 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
 
     public Task<ArchiveRevealResponse?> GetArchiveRevealAsync(int puzzleNumber, DateOnly today, Guid? viewerId)
     {
+        if (viewerId is not { } vid)
+            return Task.FromResult<ArchiveRevealResponse?>(null);
+
         var puzzle = store.GetByNumber(puzzleNumber, today, allowFuture: true);
         if (puzzle is null || puzzle.PublishDate >= today)
+            return Task.FromResult<ArchiveRevealResponse?>(null);
+
+        if (!_sessions.TryGetValue((vid, puzzleNumber), out var own) || (!own.Summited && !own.GaveUp))
             return Task.FromResult<ArchiveRevealResponse?>(null);
 
         var all = _sessions.Where(kv => kv.Key.PuzzleNumber == puzzleNumber).Select(kv => kv.Value).ToList();
@@ -382,14 +405,6 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
             median = sorted[sorted.Count / 2];
         }
 
-        int? yourAlt = null;
-        bool? yourSummited = null;
-        if (viewerId is { } vid && _sessions.TryGetValue((vid, puzzleNumber), out var own))
-        {
-            yourAlt = own.Altitude;
-            yourSummited = own.Summited;
-        }
-
         return Task.FromResult<ArchiveRevealResponse?>(new ArchiveRevealResponse(
             puzzle.Number,
             puzzle.PublishDate.ToString("yyyy-MM-dd"),
@@ -400,8 +415,8 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
             total,
             pct,
             median,
-            yourAlt,
-            yourSummited
+            own.Altitude,
+            own.Summited
         ));
     }
 
@@ -416,12 +431,15 @@ public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = nu
     {
         public DateOnly PublishDate { get; } = publishDate;
         public DateTimeOffset StartedAt { get; } = startedAt;
+        public int ScoringVersion { get; } = AltitudeCalculator.CurrentVersion;
         public bool Summited { get; set; }
         public bool GaveUp { get; set; }
         public int Altitude { get; set; }
         public int Listens { get; set; }
         public int TotalGlyphChecks { get; set; }
         public int? SolveMs { get; set; }
+        public HashSet<string> DistinctGlyphInputs { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> DistinctWrongAnswers { get; } = new(StringComparer.Ordinal);
         public List<IReadOnlyList<SlotFeedback>> PreSummitGlyphChecks { get; } = [];
         public List<IReadOnlyList<SlotFeedback>> AllGlyphFeedback { get; } = [];
         public IReadOnlyList<SlotInput>? LastSlots { get; set; }

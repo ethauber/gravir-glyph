@@ -16,6 +16,7 @@ public sealed class PostgresGameRepo(
     ILogger<PostgresGameRepo> logger) : IGameRepo
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+    private const string OverallBoardCacheKey = "overall-leaderboard:ranked";
     public const int MaxStoredGlyphEvents = 50;
     public const int MaxSnapshotGlyphHistory = 10;
 
@@ -148,6 +149,7 @@ public sealed class PostgresGameRepo(
             cmd.Parameters.AddWithValue(playerId);
             cmd.Parameters.AddWithValue(check.Normalized);
             await cmd.ExecuteNonQueryAsync();
+            cache.Remove(OverallBoardCacheKey);
             return check;
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
@@ -222,6 +224,9 @@ public sealed class PostgresGameRepo(
         {
             var preChecks = new List<IReadOnlyList<SlotFeedback>>(state.PreSummitGlyphChecks) { feedback };
             var nextGlyphChecks = Math.Max(session.GlyphChecks, state.TotalGlyphChecks) + 1;
+            var glyphSig = AltitudeCalculator.GlyphInputSignature(slots);
+            var distinctGlyphs = state.DistinctGlyphInputs.Count + (state.DistinctGlyphInputs.Contains(glyphSig) ? 0 : 1);
+            var distinctAttempts = distinctGlyphs + state.DistinctWrongAnswers.Count;
             newAltitude = Math.Max(
                 session.Altitude,
                 AltitudeCalculator.Compute(
@@ -230,7 +235,9 @@ public sealed class PostgresGameRepo(
                     state.AnswerEvals,
                     session.ElapsedMs,
                     session.Listens,
-                    nextGlyphChecks));
+                    nextGlyphChecks,
+                    distinctAttempts,
+                    session.ScoringVersion));
 
             await using var upd = new NpgsqlCommand(
                 "UPDATE sessions SET altitude = $2, glyph_checks = glyph_checks + 1 WHERE id = $1;", conn, tx);
@@ -294,6 +301,9 @@ public sealed class PostgresGameRepo(
         var state = await ReplaySessionEventsAsync(conn, session.Id, puzzle, tx);
         var evals = new List<AnswerEvaluation>(state.AnswerEvals) { eval };
         var glyphChecks = Math.Max(session.GlyphChecks, state.TotalGlyphChecks);
+        var normAnswer = AnswerMatcher.Normalize(text);
+        var extraWrong = !eval.Solved && !string.IsNullOrEmpty(normAnswer) && !state.DistinctWrongAnswers.Contains(normAnswer) ? 1 : 0;
+        var distinctAttempts = state.DistinctGlyphInputs.Count + state.DistinctWrongAnswers.Count + extraWrong;
         var newAltitude = Math.Max(
             session.Altitude,
             AltitudeCalculator.Compute(
@@ -302,7 +312,9 @@ public sealed class PostgresGameRepo(
                 evals,
                 session.ElapsedMs,
                 session.Listens,
-                glyphChecks));
+                glyphChecks,
+                distinctAttempts,
+                session.ScoringVersion));
 
         var payloadJson = JsonSerializer.Serialize(new StoredAnswerPayload(text, eval.Solved, eval.Words, eval.TargetWordCount), JsonOpts);
         await InsertEventAsync(conn, tx, session.Id, "answer", payloadJson, newAltitude);
@@ -331,6 +343,8 @@ public sealed class PostgresGameRepo(
         }
 
         await tx.CommitAsync();
+        if (eval.Solved)
+            cache.Remove(OverallBoardCacheKey);
 
         return new AnswerResponse(
             eval.Solved,
@@ -355,37 +369,24 @@ public sealed class PostgresGameRepo(
         }
 
         var finalAltitude = existing.Altitude;
+        var updatedGiveUp = false;
         if (!existing.Summited && !existing.GaveUp)
         {
-            var glyphEvents = 0;
-            var answerEvents = 0;
-            await using (var countCmd = new NpgsqlCommand("""
-                SELECT
-                    COUNT(*) FILTER (WHERE kind = 'glyphs')::int,
-                    COUNT(*) FILTER (WHERE kind = 'answer')::int
-                FROM events
-                WHERE session_id = $1 AND kind IN ('glyphs', 'answer');
-                """, conn, tx))
-            {
-                countCmd.Parameters.AddWithValue(existing.Id);
-                await using var r = await countCmd.ExecuteReaderAsync();
-                if (await r.ReadAsync())
-                {
-                    glyphEvents = r.GetInt32(0);
-                    answerEvents = r.GetInt32(1);
-                }
-            }
-
-            var totalAttempts = Math.Max(existing.GlyphChecks, glyphEvents) + answerEvents;
+            var state = await ReplaySessionEventsAsync(conn, existing.Id, puzzle, tx);
+            var totalAttempts = Math.Max(existing.GlyphChecks, state.TotalGlyphChecks) + state.AnswerEvals.Count;
             if (totalAttempts == 0)
             {
                 await tx.RollbackAsync();
                 return new GiveUpAttemptResult(false, null, "Make at least one guess or sound check before giving up.");
             }
 
-            finalAltitude = Math.Max(
-                existing.Altitude,
-                AltitudeCalculator.ComputeEffortFloor(existing.ElapsedMs, totalAttempts));
+            if (existing.ScoringVersion > AltitudeCalculator.LegacyVersion)
+            {
+                var distinctAttempts = state.DistinctGlyphInputs.Count + state.DistinctWrongAnswers.Count;
+                finalAltitude = Math.Max(
+                    existing.Altitude,
+                    AltitudeCalculator.ComputeEffortFloor(existing.ElapsedMs, distinctAttempts));
+            }
 
             await using (var upd = new NpgsqlCommand("""
                 UPDATE sessions
@@ -399,9 +400,12 @@ public sealed class PostgresGameRepo(
             }
 
             await InsertEventAsync(conn, tx, existing.Id, "give_up", "{}", finalAltitude);
+            updatedGiveUp = true;
         }
 
         await tx.CommitAsync();
+        if (updatedGiveUp)
+            cache.Remove(OverallBoardCacheKey);
         return new GiveUpAttemptResult(true, new GiveUpResponse(finalAltitude, puzzle.Heard, puzzle.Answer), null);
     }
 
@@ -490,101 +494,68 @@ public sealed class PostgresGameRepo(
 
     public async Task<OverallLeaderboardResponse> GetOverallLeaderboardAsync(Guid? viewerId)
     {
-        await using var conn = await db.OpenConnectionAsync();
-
-        var top = new List<OverallLeaderboardEntry>();
-        await using (var topCmd = new NpgsqlCommand("""
-            WITH totals AS (
-                SELECT
-                    s.player_id,
-                    p.display_name,
-                    SUM(s.altitude)::int AS total_elevation,
-                    COUNT(*) FILTER (WHERE s.summited)::int AS summits,
-                    COUNT(*)::int AS ascents_played,
-                    AVG(s.solve_ms) FILTER (WHERE s.summited) AS avg_solve_ms
-                FROM sessions s
-                JOIN players p ON p.id = s.player_id
-                WHERE s.summited = true OR s.gave_up = true
-                GROUP BY s.player_id, p.display_name
-            )
-            SELECT
-                RANK() OVER (ORDER BY total_elevation DESC, summits DESC, avg_solve_ms ASC NULLS LAST)::int AS rnk,
-                player_id,
-                display_name,
-                total_elevation,
-                summits,
-                ascents_played
-            FROM totals
-            ORDER BY total_elevation DESC, summits DESC, avg_solve_ms ASC NULLS LAST
-            LIMIT 20;
-            """, conn))
+        // Cache ranked overall standings for 60s (invalidated on summit, give-up, name change, or reset)
+        // so opening the Leaderboard modal never triggers repeated full-table GROUP BY scans.
+        var ranked = await cache.GetOrCreateAsync(OverallBoardCacheKey, async entry =>
         {
-            await using var r = await topCmd.ExecuteReaderAsync();
+            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(60);
+            await using var conn = await db.OpenConnectionAsync();
+            var list = new List<CachedOverallRow>();
+            await using var cmd = new NpgsqlCommand("""
+                WITH totals AS (
+                    SELECT
+                        s.player_id,
+                        p.display_name,
+                        SUM(s.altitude)::int AS total_elevation,
+                        COUNT(*) FILTER (WHERE s.summited)::int AS summits,
+                        COUNT(*)::int AS ascents_played,
+                        AVG(s.solve_ms) FILTER (WHERE s.summited) AS avg_solve_ms
+                    FROM sessions s
+                    JOIN players p ON p.id = s.player_id
+                    WHERE s.summited = true OR s.gave_up = true
+                    GROUP BY s.player_id, p.display_name
+                )
+                SELECT
+                    RANK() OVER (ORDER BY total_elevation DESC, summits DESC, avg_solve_ms ASC NULLS LAST)::int AS rnk,
+                    player_id,
+                    display_name,
+                    total_elevation,
+                    summits,
+                    ascents_played
+                FROM totals
+                ORDER BY total_elevation DESC, summits DESC, avg_solve_ms ASC NULLS LAST;
+                """, conn);
+            await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync())
             {
                 var pid = r.GetGuid(1);
                 var name = r.IsDBNull(2) ? PlayerAuth.DefaultDisplayName(pid) : r.GetString(2);
-                top.Add(new OverallLeaderboardEntry(
+                list.Add(new CachedOverallRow(
                     r.GetInt32(0),
+                    pid,
                     name,
                     r.GetInt32(3),
                     r.GetInt32(4),
-                    r.GetInt32(5),
-                    viewerId is { } v && v == pid
+                    r.GetInt32(5)
                 ));
             }
-        }
+            return list;
+        }) ?? [];
+
+        var top = ranked
+            .Take(20)
+            .Select(x => new OverallLeaderboardEntry(
+                x.Rank, x.DisplayName, x.TotalElevation, x.Summits, x.AscentsPlayed, viewerId is { } v && v == x.PlayerId))
+            .ToList();
 
         OverallLeaderboardEntry? caller = null;
         if (viewerId is { } vid)
         {
-            caller = top.FirstOrDefault(e => e.IsYou);
-            if (caller is null)
+            var found = ranked.FirstOrDefault(x => x.PlayerId == vid);
+            if (found is not null)
             {
-                await using var selfCmd = new NpgsqlCommand("""
-                    WITH totals AS (
-                        SELECT
-                            s.player_id,
-                            p.display_name,
-                            SUM(s.altitude)::int AS total_elevation,
-                            COUNT(*) FILTER (WHERE s.summited)::int AS summits,
-                            COUNT(*)::int AS ascents_played,
-                            AVG(s.solve_ms) FILTER (WHERE s.summited) AS avg_solve_ms
-                        FROM sessions s
-                        JOIN players p ON p.id = s.player_id
-                        WHERE s.summited = true OR s.gave_up = true
-                        GROUP BY s.player_id, p.display_name
-                    ),
-                    ranked AS (
-                        SELECT
-                            RANK() OVER (ORDER BY total_elevation DESC, summits DESC, avg_solve_ms ASC NULLS LAST)::int AS rnk,
-                            player_id,
-                            display_name,
-                            total_elevation,
-                            summits,
-                            ascents_played
-                        FROM totals
-                    )
-                    SELECT rnk, player_id, display_name, total_elevation, summits, ascents_played
-                    FROM ranked
-                    WHERE player_id = $1
-                    LIMIT 1;
-                    """, conn);
-                selfCmd.Parameters.AddWithValue(vid);
-                await using var r = await selfCmd.ExecuteReaderAsync();
-                if (await r.ReadAsync())
-                {
-                    var pid = r.GetGuid(1);
-                    var name = r.IsDBNull(2) ? PlayerAuth.DefaultDisplayName(pid) : r.GetString(2);
-                    caller = new OverallLeaderboardEntry(
-                        r.GetInt32(0),
-                        name,
-                        r.GetInt32(3),
-                        r.GetInt32(4),
-                        r.GetInt32(5),
-                        true
-                    );
-                }
+                caller = new OverallLeaderboardEntry(
+                    found.Rank, found.DisplayName, found.TotalElevation, found.Summits, found.AscentsPlayed, true);
             }
         }
 
@@ -599,6 +570,7 @@ public sealed class PostgresGameRepo(
         cmd.Parameters.AddWithValue(playerId);
         cmd.Parameters.AddWithValue(puzzleNumber);
         await cmd.ExecuteNonQueryAsync();
+        cache.Remove(OverallBoardCacheKey);
     }
 
     public async Task<MeProfileResponse> GetMeProfileAsync(Guid playerId, DateOnly today)
@@ -705,18 +677,29 @@ public sealed class PostgresGameRepo(
 
     public async Task<ArchiveRevealResponse?> GetArchiveRevealAsync(int puzzleNumber, DateOnly revealCutoff, Guid? viewerId)
     {
+        // Gate archive reveal on the caller having a completed session (summited or gave_up)
+        // so past puzzle answers cannot be fetched unplayed to farm past or overall leaderboards.
+        if (viewerId is not { } vid)
+            return null;
+
         await using var conn = await db.OpenConnectionAsync();
 
-        // Reveal rule enforced directly in SQL using server-bounded revealCutoff.
+        // Enforce both revealCutoff and completed caller session directly in SQL.
         PuzzleRecord? puzzle = null;
+        int? yourAlt = null;
+        bool? yourSummited = null;
         await using (var pCmd = new NpgsqlCommand("""
-            SELECT number, publish_date, heard, answer, accepted, clip_id
-            FROM puzzles
-            WHERE number = $1 AND publish_date < $2;
+            SELECT p.number, p.publish_date, p.heard, p.answer, p.accepted, p.clip_id, s.altitude, s.summited
+            FROM puzzles p
+            JOIN sessions s ON s.puzzle_number = p.number AND s.player_id = $3
+            WHERE p.number = $1
+              AND p.publish_date < $2
+              AND (s.summited = true OR s.gave_up = true);
             """, conn))
         {
             pCmd.Parameters.AddWithValue(puzzleNumber);
             pCmd.Parameters.AddWithValue(revealCutoff);
+            pCmd.Parameters.AddWithValue(vid);
             await using var r = await pCmd.ExecuteReaderAsync();
             if (!await r.ReadAsync()) return null;
 
@@ -729,6 +712,8 @@ public sealed class PostgresGameRepo(
                 r.GetString(5),
                 []
             );
+            yourAlt = r.GetInt32(6);
+            yourSummited = r.GetBoolean(7);
         }
 
         var slots = await LoadSlotsAsync(conn, puzzleNumber);
@@ -757,22 +742,6 @@ public sealed class PostgresGameRepo(
             }
             return new ArchiveStats(0, 0.0, null);
         }) ?? new ArchiveStats(0, 0.0, null);
-
-        int? yourAlt = null;
-        bool? yourSummited = null;
-        if (viewerId is { } vid)
-        {
-            await using var ownCmd = new NpgsqlCommand(
-                "SELECT altitude, summited FROM sessions WHERE player_id = $1 AND puzzle_number = $2;", conn);
-            ownCmd.Parameters.AddWithValue(vid);
-            ownCmd.Parameters.AddWithValue(puzzleNumber);
-            await using var r = await ownCmd.ExecuteReaderAsync();
-            if (await r.ReadAsync())
-            {
-                yourAlt = r.GetInt32(0);
-                yourSummited = r.GetBoolean(1);
-            }
-        }
 
         return new ArchiveRevealResponse(
             puzzle.Number,
@@ -884,7 +853,7 @@ public sealed class PostgresGameRepo(
     {
         var suffix = forUpdate ? " FOR UPDATE" : "";
         await using var cmd = new NpgsqlCommand($"""
-            SELECT id, started_at, summited, gave_up, altitude, glyph_checks, listens,
+            SELECT id, started_at, summited, gave_up, altitude, glyph_checks, listens, scoring_version,
                    GREATEST(0, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint) AS elapsed_ms
             FROM sessions
             WHERE player_id = $1 AND puzzle_number = $2{suffix};
@@ -893,7 +862,7 @@ public sealed class PostgresGameRepo(
         cmd.Parameters.AddWithValue(puzzleNumber);
         await using var r = await cmd.ExecuteReaderAsync();
         if (!await r.ReadAsync()) return null;
-        return new SessionRow(r.GetGuid(0), r.GetFieldValue<DateTimeOffset>(1), r.GetBoolean(2), r.GetBoolean(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetInt64(7));
+        return new SessionRow(r.GetGuid(0), r.GetFieldValue<DateTimeOffset>(1), r.GetBoolean(2), r.GetBoolean(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7), r.GetInt64(8));
     }
 
     private static async Task<SessionRow> EnsureSessionAsync(
@@ -919,7 +888,7 @@ public sealed class PostgresGameRepo(
 
         var suffix = forUpdate ? " FOR UPDATE" : "";
         await using var sel = new NpgsqlCommand($"""
-            SELECT id, started_at, summited, gave_up, altitude, glyph_checks, listens,
+            SELECT id, started_at, summited, gave_up, altitude, glyph_checks, listens, scoring_version,
                    GREATEST(0, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint) AS elapsed_ms
             FROM sessions
             WHERE player_id = $1 AND puzzle_number = $2{suffix};
@@ -928,7 +897,7 @@ public sealed class PostgresGameRepo(
         sel.Parameters.AddWithValue(puzzleNumber);
         await using var r = await sel.ExecuteReaderAsync();
         await r.ReadAsync();
-        return new SessionRow(r.GetGuid(0), r.GetFieldValue<DateTimeOffset>(1), r.GetBoolean(2), r.GetBoolean(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetInt64(7));
+        return new SessionRow(r.GetGuid(0), r.GetFieldValue<DateTimeOffset>(1), r.GetBoolean(2), r.GetBoolean(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7), r.GetInt64(8));
     }
 
     private static async Task InsertEventAsync(
@@ -958,6 +927,8 @@ public sealed class PostgresGameRepo(
     {
         var preChecks = new List<IReadOnlyList<SlotFeedback>>();
         var allFeedback = new List<IReadOnlyList<SlotFeedback>>();
+        var distinctGlyphInputs = new HashSet<string>(StringComparer.Ordinal);
+        var distinctWrongAnswers = new HashSet<string>(StringComparer.Ordinal);
         IReadOnlyList<SlotInput>? lastSlots = null;
         var totalChecks = 0;
         var evals = new List<AnswerEvaluation>();
@@ -989,7 +960,10 @@ public sealed class PostgresGameRepo(
                     if (!finished) preChecks.Add(stored.Feedback);
                 }
                 if (stored?.Input is not null)
+                {
                     lastSlots = stored.Input;
+                    if (!finished) distinctGlyphInputs.Add(AltitudeCalculator.GlyphInputSignature(stored.Input));
+                }
             }
             else if (kind == "answer")
             {
@@ -1005,6 +979,12 @@ public sealed class PostgresGameRepo(
                         stored.Solved ? puzzle.Heard : null,
                         stored.Solved ? puzzle.Answer : null
                     ));
+                    if (!stored.Solved && !finished)
+                    {
+                        var norm = AnswerMatcher.Normalize(stored.Text);
+                        if (!string.IsNullOrEmpty(norm))
+                            distinctWrongAnswers.Add(norm);
+                    }
                     if (stored.Solved) finished = true;
                 }
             }
@@ -1017,10 +997,19 @@ public sealed class PostgresGameRepo(
         var recentHistory = allFeedback.Count > MaxSnapshotGlyphHistory
             ? allFeedback.Skip(allFeedback.Count - MaxSnapshotGlyphHistory).ToList()
             : allFeedback;
-        return new ReplayedSession(preChecks, recentHistory, lastSlots, totalChecks, evals, responses);
+        return new ReplayedSession(
+            preChecks,
+            recentHistory,
+            lastSlots,
+            totalChecks,
+            evals,
+            responses,
+            distinctGlyphInputs,
+            distinctWrongAnswers);
     }
 
-    private sealed record SessionRow(Guid Id, DateTimeOffset StartedAt, bool Summited, bool GaveUp, int Altitude, int GlyphChecks, int Listens, long ElapsedMs);
+    private sealed record SessionRow(Guid Id, DateTimeOffset StartedAt, bool Summited, bool GaveUp, int Altitude, int GlyphChecks, int Listens, int ScoringVersion, long ElapsedMs);
+    private sealed record CachedOverallRow(int Rank, Guid PlayerId, string DisplayName, int TotalElevation, int Summits, int AscentsPlayed);
     private sealed record ArchiveStats(int TotalPlayers, double SummitPercent, int? MedianAltitude);
     private sealed record StoredGlyphPayload(IReadOnlyList<SlotInput>? Input, IReadOnlyList<SlotFeedback> Feedback);
     private sealed record StoredAnswerPayload(string Text, bool Solved, IReadOnlyList<WordFeedback> Words, int TargetWordCount);
@@ -1030,6 +1019,8 @@ public sealed class PostgresGameRepo(
         IReadOnlyList<SlotInput>? LastSlots,
         int TotalGlyphChecks,
         IReadOnlyList<AnswerEvaluation> AnswerEvals,
-        IReadOnlyList<AnswerResponse> Answers
+        IReadOnlyList<AnswerResponse> Answers,
+        IReadOnlySet<string> DistinctGlyphInputs,
+        IReadOnlySet<string> DistinctWrongAnswers
     );
 }
