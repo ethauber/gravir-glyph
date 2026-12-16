@@ -22,6 +22,9 @@ docker compose down -v
 # Run API (port 5080, serves local content/audio/ + /openapi/v1.json)
 make dev-api
 
+# Or run API in local-only Admin mode (unlocks all future generated days, Peek answer, Reset ascent; Development + loopback only)
+make dev-admin-api
+
 # In a second terminal, run Vite frontend (port 5173, proxies /api & /audio)
 make dev-web
 

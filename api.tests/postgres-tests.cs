@@ -81,11 +81,11 @@ public class PostgresIntegrationTests
         var migrationsDir = RepoPath("api", "migrations");
         var glyphSet = GlyphSet.LoadFromFile(RepoPath("glyphs", "glyph-set.json"));
 
-        // 1. Concurrent Migrator calls serialize cleanly via pg_advisory_lock
+        // 1. Concurrent Migrator calls serialize cleanly via pg_advisory_lock (applies 001 + 002)
         var m1 = Migrator.ApplyAsync(ds, migrationsDir);
         var m2 = Migrator.ApplyAsync(ds, migrationsDir);
         var results = await Task.WhenAll(m1, m2);
-        Assert.Equal(1, results[0].Count + results[1].Count);
+        Assert.Equal(2, results[0].Count + results[1].Count);
         Assert.Empty(await Migrator.ApplyAsync(ds, migrationsDir));
 
         // 1b. Editing an already-applied migration triggers a loud checksum mismatch error
@@ -220,5 +220,44 @@ public class PostgresIntegrationTests
         var hist = await repo.GetHistoryAsync(capPlayer.Id, today, null, 10);
         Assert.Single(hist.Entries);
         Assert.Equal(52, hist.Entries[0].GlyphChecks);
+
+        // 6. Backwards compatibility with legacy scoring_version = 1 rows + gave-up + overall leaderboard
+        var legacyPlayer = await repo.EnsurePlayerAsync(null);
+        await repo.SetDisplayNameAsync(legacyPlayer.Id, "LegacyV1");
+        await using (var v1Cmd = ds.CreateCommand("""
+            INSERT INTO sessions (id, player_id, puzzle_number, started_at, ended_at, summited, gave_up, altitude, solve_ms, scoring_version)
+            VALUES ($1, $2, 1, now() - interval '30 seconds', now(), true, false, 1000, 12000, 1);
+            """))
+        {
+            v1Cmd.Parameters.AddWithValue(Guid.NewGuid());
+            v1Cmd.Parameters.AddWithValue(legacyPlayer.Id);
+            await v1Cmd.ExecuteNonQueryAsync();
+        }
+
+        // capPlayer gives up on #2 after 52 glyph checks -> appears on #2 leaderboard (Summited = false) + overall
+        var giveUpRes = await repo.GiveUpAsync(capPlayer.Id, p2);
+        Assert.True(giveUpRes.Allowed);
+        Assert.True(giveUpRes.Response!.Altitude >= 150);
+
+        var p2Board = await repo.GetLeaderboardAsync(2, capPlayer.Id);
+        var p2Row = Assert.Single(p2Board.Top);
+        Assert.False(p2Row.Summited);
+        Assert.Equal(giveUpRes.Response.Altitude, p2Row.Altitude);
+
+        var overall = await repo.GetOverallLeaderboardAsync(player.Id);
+        Assert.Equal(3, overall.Top.Count);
+        Assert.Equal("LegacyV1", overall.Top[0].DisplayName);
+        Assert.Equal(1000, overall.Top[0].TotalElevation);
+        Assert.Equal("Montagnard", overall.Top[1].DisplayName);
+        Assert.Equal(960, overall.Top[1].TotalElevation);
+        Assert.Equal(1, overall.Top[1].Summits);
+        Assert.Equal(0, overall.Top[2].Summits);
+        Assert.Equal(1, overall.Top[2].AscentsPlayed);
+
+        // Local admin reset clears session cleanly
+        await repo.ResetSessionAsync(capPlayer.Id, 2);
+        var afterReset = await repo.GetSessionSnapshotAsync(capPlayer.Id, p2);
+        Assert.Equal(0, afterReset.Altitude);
+        Assert.False(afterReset.GaveUp);
     }
 }

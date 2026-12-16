@@ -11,9 +11,11 @@ using Xunit;
 
 namespace GravirGlyph.Api.Tests;
 
-internal sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+internal sealed class AdjustableTimeProvider(DateTimeOffset utcNow) : TimeProvider
 {
-    public override DateTimeOffset GetUtcNow() => utcNow;
+    public DateTimeOffset Current { get; set; } = utcNow;
+    public override DateTimeOffset GetUtcNow() => Current;
+    public void Advance(TimeSpan delta) => Current = Current.Add(delta);
 }
 
 public sealed class ApiTestFixture : IDisposable
@@ -23,9 +25,11 @@ public sealed class ApiTestFixture : IDisposable
     // Fixed at 2026-12-12 12:00 UTC so UTC+14 is deterministically 2026-12-13 regardless of wall clock.
     public DateTimeOffset FixedUtcNow { get; } = new(2026, 12, 12, 12, 0, 0, TimeSpan.Zero);
     public DateOnly UtcToday { get; } = new(2026, 12, 12);
+    internal AdjustableTimeProvider Clock { get; }
 
-    public ApiTestFixture()
+    public ApiTestFixture(bool localAdminMode = false)
     {
+        Clock = new AdjustableTimeProvider(FixedUtcNow);
         TempManifestPath = Path.GetTempFileName();
         var yesterday = UtcToday.AddDays(-1).ToString("yyyy-MM-dd");
         var today = UtcToday.ToString("yyyy-MM-dd");
@@ -86,10 +90,11 @@ public sealed class ApiTestFixture : IDisposable
             builder.UseSetting("GLYPH_SET_PATH", glyphPath);
             builder.UseSetting("PUZZLES_PATH", TempManifestPath);
             builder.UseSetting("ALLOW_FUTURE_PUZZLES", "false");
+            builder.UseSetting("LOCAL_ADMIN_MODE", localAdminMode ? "true" : "false");
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<TimeProvider>();
-                services.AddSingleton<TimeProvider>(new FixedTimeProvider(FixedUtcNow));
+                services.AddSingleton<TimeProvider>(Clock);
             });
         });
     }
@@ -248,5 +253,86 @@ public class EndpointIntegrationTests
         Assert.NotNull(reload?.Session);
         Assert.Equal(14, reload!.Session!.GlyphChecks);
         Assert.Equal(PostgresGameRepo.MaxSnapshotGlyphHistory, reload.Session.GlyphHistory.Count);
+    }
+
+    [Fact]
+    public async Task GiveUpRecordsEffortOnLeaderboardAndSavingNameCannotUnlockPerfectScore()
+    {
+        using var fx = new ApiTestFixture();
+        using var client = fx.CreateCookieClient();
+
+        // Player tries 3 guesses over 20 seconds, then gives up -> 250 m effort floor
+        await client.PostAsJsonAsync("/api/puzzles/2/answer", new AnswerRequest("wrong one"));
+        fx.Clock.Advance(TimeSpan.FromSeconds(20));
+        await client.PostAsJsonAsync("/api/puzzles/2/answer", new AnswerRequest("wrong two"));
+        await client.PostAsJsonAsync("/api/puzzles/2/answer", new AnswerRequest("wrong three"));
+
+        var giveUpRes = await client.PostAsync("/api/puzzles/2/give-up", null);
+        Assert.Equal(HttpStatusCode.OK, giveUpRes.StatusCode);
+        var giveUpBody = await giveUpRes.Content.ReadFromJsonAsync<GiveUpResponse>(JsonOpts);
+        Assert.Equal(250, giveUpBody!.Altitude);
+
+        // Saving climber name keeps the same player & recorded gave-up score
+        var nameRes = await client.PutAsJsonAsync("/api/player/name", new DisplayNameRequest("ClimberJane"));
+        Assert.Equal(HttpStatusCode.OK, nameRes.StatusCode);
+
+        // Submitting the revealed correct answer after saving name MUST NOT summit or change altitude
+        var replayRes = await client.PostAsJsonAsync("/api/puzzles/2/answer", new AnswerRequest("The shadow"));
+        Assert.Equal(HttpStatusCode.OK, replayRes.StatusCode);
+        var replayBody = await replayRes.Content.ReadFromJsonAsync<AnswerResponse>(JsonOpts);
+        Assert.False(replayBody!.Solved);
+        Assert.Equal(250, replayBody.Altitude);
+
+        // Recorded on both per-ascent and overall leaderboards as ended (250 m)
+        var board = await client.GetFromJsonAsync<LeaderboardResponse>("/api/puzzles/2/leaderboard", JsonOpts);
+        var entry = Assert.Single(board!.Top);
+        Assert.Equal("ClimberJane", entry.DisplayName);
+        Assert.Equal(250, entry.Altitude);
+        Assert.False(entry.Summited);
+
+        var overall = await client.GetFromJsonAsync<OverallLeaderboardResponse>("/api/leaderboard/overall", JsonOpts);
+        var ovEntry = Assert.Single(overall!.Top);
+        Assert.Equal("ClimberJane", ovEntry.DisplayName);
+        Assert.Equal(250, ovEntry.TotalElevation);
+        Assert.Equal(0, ovEntry.Summits);
+        Assert.Equal(1, ovEntry.AscentsPlayed);
+    }
+
+    [Fact]
+    public async Task LocalAdminModeDisabledByDefaultAndWorksLocallyWhenEnabled()
+    {
+        // Default fixture: local admin mode is OFF
+        using (var normalFx = new ApiTestFixture(localAdminMode: false))
+        using (var client = normalFx.CreateCookieClient())
+        {
+            var health = await client.GetFromJsonAsync<HealthResponse>("/api/health", JsonOpts);
+            Assert.False(health!.LocalAdmin);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/admin/puzzles/3")).StatusCode);
+        }
+
+        // Local admin fixture: unlocks future puzzle #3, preview, and reset
+        using (var adminFx = new ApiTestFixture(localAdminMode: true))
+        using (var client = adminFx.CreateCookieClient())
+        {
+            var health = await client.GetFromJsonAsync<HealthResponse>("/api/health", JsonOpts);
+            Assert.True(health!.LocalAdmin);
+
+            var list = await client.GetFromJsonAsync<List<PuzzleSummary>>("/api/puzzles", JsonOpts);
+            Assert.Equal(3, list!.Count);
+
+            var preview = await client.GetFromJsonAsync<AdminPuzzlePreview>("/api/admin/puzzles/3", JsonOpts);
+            Assert.Equal("Get ready!", preview!.Answer);
+
+            await client.PostAsJsonAsync("/api/puzzles/3/answer", new AnswerRequest("Get ready!"));
+            var solved = await client.GetFromJsonAsync<TodayPuzzleResponse>("/api/puzzles/3", JsonOpts);
+            Assert.True(solved!.Session!.Summited);
+
+            var reset = await client.PostAsync("/api/admin/puzzles/3/reset", null);
+            Assert.Equal(HttpStatusCode.NoContent, reset.StatusCode);
+
+            var cleared = await client.GetFromJsonAsync<TodayPuzzleResponse>("/api/puzzles/3", JsonOpts);
+            Assert.False(cleared!.Session!.Summited);
+            Assert.Equal(0, cleared.Session.Altitude);
+        }
     }
 }
