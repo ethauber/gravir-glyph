@@ -34,17 +34,20 @@ public sealed class DockerFactAttribute : FactAttribute
             using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = "docker",
-                Arguments = "info",
+                Arguments = "info --format '{{.ServerVersion}}'",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
             });
             if (proc is null) return false;
-            if (!proc.WaitForExit(3000))
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(5000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
                 return false;
             }
+            Task.WaitAll([outTask, errTask], 1000);
             return proc.ExitCode == 0;
         }
         catch
