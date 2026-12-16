@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
   type AnswerResponse,
   type ConsonantGlyph,
   type GiveUpResponse,
   type GlyphSetData,
-  type PlayerProfile,
   type PuzzleSummary,
   type SlotFeedback,
   type SlotInput,
@@ -32,7 +31,6 @@ const PART_LABEL: Record<PartKey, string> = {
 };
 
 export function App() {
-  const [player, setPlayer] = useState<PlayerProfile | null>(null);
   const [glyphSet, setGlyphSet] = useState<GlyphSetData | null>(null);
   const [availablePuzzles, setAvailablePuzzles] = useState<PuzzleSummary[]>([]);
   const [selectedNumber, setSelectedNumber] = useState<number | null>(() =>
@@ -53,6 +51,7 @@ export function App() {
   const [answerText, setAnswerText] = useState("");
   const [answerHistory, setAnswerHistory] = useState<AnswerResponse[]>([]);
   const [gaveUpReveal, setGaveUpReveal] = useState<GiveUpResponse | null>(null);
+  const [confirmGiveUp, setConfirmGiveUp] = useState(false);
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -66,10 +65,10 @@ export function App() {
     }
   });
 
+  // Read-only boot path: never mints cookies or consumes player-write rate limit on page load.
   useEffect(() => {
-    Promise.all([api.ensurePlayer(), api.getGlyphSet(), api.listPuzzles()])
-      .then(([profile, set, list]) => {
-        setPlayer(profile);
+    Promise.all([api.getGlyphSet(), api.listPuzzles()])
+      .then(([set, list]) => {
         setGlyphSet(set);
         setAvailablePuzzles(list);
       })
@@ -94,18 +93,24 @@ export function App() {
       .then((loaded) => {
         if (cancelled) return;
         setPuzzle(loaded);
-        const count = Number(loaded.slotCount);
-        setSlots(Array.from({ length: count }, () => ({ onset: null, nucleus: null, coda: null })));
+        const count = loaded.slotCount;
+        const emptySlots: SlotInput[] = Array.from({ length: count }, () => ({
+          onset: null,
+          nucleus: null,
+          coda: null,
+        }));
         setActive({ idx: 0, part: "onset" });
-        setGlyphHistory([]);
         setGlyphError(null);
         setAnswerText("");
         setAnswerError(null);
+        setConfirmGiveUp(false);
 
         const sess = loaded.session;
         if (sess) {
-          setAltitude(Number(sess.altitude));
-          setServerGlyphChecks(Number(sess.glyphChecks));
+          setAltitude(sess.altitude);
+          setServerGlyphChecks(sess.glyphChecks);
+          setGlyphHistory(sess.glyphHistory);
+          setSlots(sess.lastSlots && sess.lastSlots.length === count ? sess.lastSlots : emptySlots);
           setAnswerHistory(sess.answers);
           setGaveUpReveal(
             sess.gaveUp && sess.heard && sess.answer
@@ -115,6 +120,8 @@ export function App() {
         } else {
           setAltitude(0);
           setServerGlyphChecks(0);
+          setGlyphHistory([]);
+          setSlots(emptySlots);
           setAnswerHistory([]);
           setGaveUpReveal(null);
         }
@@ -128,13 +135,26 @@ export function App() {
     };
   }, [selectedNumber, reloadTick]);
 
-  const navigateToAscent = (num: number) => {
+  const navigateToAscent = useCallback((num: number) => {
     const nextPath = ascentPath(num);
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, "", nextPath);
     }
     setSelectedNumber(num);
-  };
+  }, []);
+
+  const closeHowTo = useCallback(() => {
+    setShowHowTo(false);
+    try {
+      localStorage.setItem(HOWTO_STORAGE_KEY, "1");
+    } catch {
+      // Ignore storage failures
+    }
+  }, []);
+
+  const closeBoard = useCallback(() => setShowBoard(false), []);
+  const closeLogbook = useCallback(() => setShowLogbook(false), []);
+  const handleRestored = useCallback(() => setReloadTick((t) => t + 1), []);
 
   const consonantMap = useMemo(() => {
     const m = new Map<string, ConsonantGlyph>();
@@ -152,16 +172,6 @@ export function App() {
   const sessionEnded = !!solvedResponse || !!gaveUpReveal;
   const latestFeedback = glyphHistory.length > 0 ? glyphHistory[glyphHistory.length - 1] : null;
   const totalGlyphChecks = serverGlyphChecks;
-
-  const closeHowTo = () => {
-    setShowHowTo(false);
-    try {
-      localStorage.setItem(HOWTO_STORAGE_KEY, "1");
-    } catch {
-      // Ignore storage failures
-    }
-  };
-
   const wordCount = useMemo(() => revealedWordCount(answerHistory), [answerHistory]);
 
   const setPartValue = (value: string | null) => {
@@ -193,10 +203,10 @@ export function App() {
     setGlyphError(null);
     setSubmitting(true);
     try {
-      const res = await api.submitGlyphsFor(Number(puzzle.number), slots);
+      const res = await api.submitGlyphsFor(puzzle.number, slots);
       setGlyphHistory((prev) => [...prev, res.slots]);
       setServerGlyphChecks((n) => n + 1);
-      setAltitude(Number(res.altitude));
+      setAltitude(res.altitude);
     } catch (err: unknown) {
       setGlyphError(err instanceof Error ? err.message : "Could not check sounds.");
     } finally {
@@ -208,11 +218,12 @@ export function App() {
     e.preventDefault();
     if (!puzzle || !answerText.trim() || sessionEnded) return;
     setAnswerError(null);
+    setConfirmGiveUp(false);
     setSubmitting(true);
     try {
-      const res = await api.submitAnswerFor(Number(puzzle.number), answerText.trim());
+      const res = await api.submitAnswerFor(puzzle.number, answerText.trim());
       setAnswerHistory((prev) => [...prev, res]);
-      setAltitude(Number(res.altitude));
+      setAltitude(res.altitude);
       setAnswerText("");
     } catch (err: unknown) {
       setAnswerError(err instanceof Error ? err.message : "Could not check answer.");
@@ -223,12 +234,17 @@ export function App() {
 
   const handleGiveUp = async () => {
     if (!puzzle || sessionEnded) return;
+    if (!confirmGiveUp) {
+      setConfirmGiveUp(true);
+      return;
+    }
+    setConfirmGiveUp(false);
     setAnswerError(null);
     setSubmitting(true);
     try {
-      const res = await api.giveUp(Number(puzzle.number));
+      const res = await api.giveUp(puzzle.number);
       setGaveUpReveal(res);
-      setAltitude(Number(res.altitude));
+      setAltitude(res.altitude);
     } catch (err: unknown) {
       setAnswerError(err instanceof Error ? err.message : "Could not end ascent.");
     } finally {
@@ -260,8 +276,8 @@ export function App() {
     );
   }
 
-  const currentNumber = Number(puzzle.number);
-  const currentIdx = availablePuzzles.findIndex((p) => Number(p.number) === currentNumber);
+  const currentNumber = puzzle.number;
+  const currentIdx = availablePuzzles.findIndex((p) => p.number === currentNumber);
   const prevPuzzle = currentIdx > 0 ? availablePuzzles[currentIdx - 1] : null;
   const nextPuzzle =
     currentIdx >= 0 && currentIdx < availablePuzzles.length - 1
@@ -273,18 +289,12 @@ export function App() {
   return (
     <main className="shell">
       <HowToPlayModal open={showHowTo} onClose={closeHowTo} />
-      <LeaderboardModal
-        open={showBoard}
-        puzzleNumber={currentNumber}
-        currentDisplayName={player?.displayName ?? ""}
-        onDisplayNameChanged={(name) => setPlayer((p) => (p ? { ...p, displayName: name } : p))}
-        onClose={() => setShowBoard(false)}
-      />
+      <LeaderboardModal open={showBoard} puzzleNumber={currentNumber} onClose={closeBoard} />
       <LogbookModal
         open={showLogbook}
-        onRestored={() => setReloadTick((t) => t + 1)}
+        onRestored={handleRestored}
         onSelectAscent={navigateToAscent}
-        onClose={() => setShowLogbook(false)}
+        onClose={closeLogbook}
       />
 
       <header className="topbar">
@@ -326,7 +336,7 @@ export function App() {
                   type="button"
                   className="nav-step"
                   disabled={!prevPuzzle}
-                  onClick={() => prevPuzzle && navigateToAscent(Number(prevPuzzle.number))}
+                  onClick={() => prevPuzzle && navigateToAscent(prevPuzzle.number)}
                   aria-label="Previous ascent"
                   title="Previous ascent"
                 >
@@ -339,7 +349,7 @@ export function App() {
                   onChange={(e) => navigateToAscent(Number(e.target.value))}
                 >
                   {availablePuzzles.map((p) => (
-                    <option key={String(p.number)} value={Number(p.number)}>
+                    <option key={p.number} value={p.number}>
                       Ascent #{p.number}
                     </option>
                   ))}
@@ -348,7 +358,7 @@ export function App() {
                   type="button"
                   className="nav-step"
                   disabled={!nextPuzzle}
-                  onClick={() => nextPuzzle && navigateToAscent(Number(nextPuzzle.number))}
+                  onClick={() => nextPuzzle && navigateToAscent(nextPuzzle.number)}
                   aria-label="Next ascent"
                   title="Next ascent"
                 >
@@ -419,7 +429,7 @@ export function App() {
                   <button
                     type="button"
                     className="btn-primary"
-                    onClick={() => navigateToAscent(Number(nextPuzzle.number))}
+                    onClick={() => navigateToAscent(nextPuzzle.number)}
                   >
                     Ascent #{nextPuzzle.number} →
                   </button>
@@ -441,7 +451,7 @@ export function App() {
                 <button
                   type="button"
                   className="btn-primary"
-                  onClick={() => navigateToAscent(Number(nextPuzzle.number))}
+                  onClick={() => navigateToAscent(nextPuzzle.number)}
                 >
                   Ascent #{nextPuzzle.number} →
                 </button>
@@ -471,9 +481,35 @@ export function App() {
             </form>
             {(answerHistory.length > 0 || totalGlyphChecks > 0) && (
               <div className="giveup-row">
-                <button type="button" className="btn-link muted-link" disabled={submitting} onClick={handleGiveUp}>
-                  Reveal answer &amp; keep {altitude} m
-                </button>
+                {confirmGiveUp ? (
+                  <div className="giveup-confirm">
+                    <span className="muted small">End this ascent and reveal the answer?</span>
+                    <button
+                      type="button"
+                      className="btn-toggle"
+                      disabled={submitting}
+                      onClick={handleGiveUp}
+                    >
+                      Confirm give up
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-link"
+                      onClick={() => setConfirmGiveUp(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-link muted-link"
+                    disabled={submitting}
+                    onClick={handleGiveUp}
+                  >
+                    Reveal answer &amp; keep {altitude} m
+                  </button>
+                )}
               </div>
             )}
           </>

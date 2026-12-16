@@ -43,7 +43,8 @@ export function AudioPlayer({ src, rhythm, hasGuessed = false, onListen }: Audio
   const [progress, setProgress] = useState(0);
   const [duration, setDuration] = useState(0);
   const [listens, setListens] = useState(0);
-  const [playTimes, setPlayTimes] = useState<number[]>([]);
+  const playTimesRef = useRef<number[]>([]);
+  const [nudgeLatched, setNudgeLatched] = useState(false);
   const [nudgeDismissed, setNudgeDismissed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bars, setBars] = useState<number[]>(() =>
@@ -136,7 +137,10 @@ export function AudioPlayer({ src, rhythm, hasGuessed = false, onListen }: Audio
           if (fromRatio === undefined) {
             setListens((n) => n + 1);
             const now = Date.now();
-            setPlayTimes((prev) => [...prev.slice(-4), now]);
+            playTimesRef.current = [...playTimesRef.current.slice(-4), now];
+            if (!nudgeLatched && shouldShowAudioNudge(playTimesRef.current, hasGuessed, nudgeDismissed, now)) {
+              setNudgeLatched(true);
+            }
             onListen?.();
           }
         })
@@ -169,7 +173,8 @@ export function AudioPlayer({ src, rhythm, hasGuessed = false, onListen }: Audio
   };
 
   const currentSec = duration > 0 ? progress * duration : 0;
-  const showNudge = shouldShowAudioNudge(playTimes, hasGuessed, nudgeDismissed);
+  // Once latched, keep visible until the player guesses or dismisses it (never vanishes mid-read).
+  const showNudge = nudgeLatched && !hasGuessed && !nudgeDismissed;
 
   return (
     <div className="audio-player">

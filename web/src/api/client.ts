@@ -20,6 +20,36 @@ export type MeProfileResponse = components["schemas"]["MeProfileResponse"];
 export type HistoryResponse = components["schemas"]["HistoryResponse"];
 export type ArchiveRevealResponse = components["schemas"]["ArchiveRevealResponse"];
 
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function parseErrorMessage(res: Response): Promise<string> {
+  const contentType = res.headers.get("content-type") ?? "";
+  if (contentType.includes("json")) {
+    try {
+      const body = (await res.json()) as { detail?: string; title?: string } | string;
+      if (typeof body === "string" && body.trim()) return body;
+      if (typeof body === "object" && body !== null) {
+        if (body.detail) return body.detail;
+        if (body.title) return body.title;
+      }
+    } catch {
+      // Fall through to status text
+    }
+  } else {
+    const text = await res.text().catch(() => "");
+    if (text.trim()) return text.trim();
+  }
+  return res.status === 429 ? "Too many requests — please wait a moment." : res.statusText || `HTTP ${res.status}`;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: "same-origin",
@@ -27,8 +57,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
-    const msg = await res.text().catch(() => res.statusText);
-    throw new Error(msg.replace(/^"|"$/g, "") || `HTTP ${res.status}`);
+    throw new ApiError(res.status, await parseErrorMessage(res));
   }
   return (await res.json()) as T;
 }

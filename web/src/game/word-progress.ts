@@ -9,7 +9,7 @@ export interface DisplayWordTile {
 export function revealedWordCount(answerHistory: AnswerResponse[]): number | null {
   if (answerHistory.length === 0) return null;
   const latest = answerHistory[answerHistory.length - 1];
-  return Math.max(1, Number(latest.targetWordCount) || latest.words.length || 1);
+  return Math.max(1, latest.targetWordCount || latest.words.length || 1);
 }
 
 /**
@@ -17,7 +17,7 @@ export function revealedWordCount(answerHistory: AnswerResponse[]): number | nul
  * so every row reflects its own evaluation (Wordle-style) without cross-row contradictions.
  */
 export function padAttemptWords(attempt: AnswerResponse): DisplayWordTile[] {
-  const targetCount = Math.max(1, Number(attempt.targetWordCount) || attempt.words.length || 1);
+  const targetCount = Math.max(1, attempt.targetWordCount || attempt.words.length || 1);
   const tiles: DisplayWordTile[] = attempt.words.map((w: WordFeedback) => ({
     word: w.word,
     status: (w.status === "exact" || w.status === "present" ? w.status : "absent"),

@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
+  ApiError,
   type ArchiveRevealResponse,
   type HistoryResponse,
   type MeProfileResponse,
 } from "../api/client";
+import { useModalFocus } from "./use-modal-focus";
 
 interface LogbookModalProps {
   open: boolean;
@@ -14,48 +16,59 @@ interface LogbookModalProps {
 }
 
 export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: LogbookModalProps) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(open, cardRef, onClose);
+
   const [me, setMe] = useState<MeProfileResponse | null>(null);
   const [history, setHistory] = useState<HistoryResponse | null>(null);
   const [reveal, setReveal] = useState<ArchiveRevealResponse | null>(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [issuedCode, setIssuedCode] = useState<string | null>(null);
+  const [confirmRegen, setConfirmRegen] = useState(false);
   const [restoreCode, setRestoreCode] = useState("");
+  const [confirmRestore, setConfirmRestore] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadData = () => {
+    setLoading(true);
     setError(null);
     Promise.all([api.getMe(), api.getHistory()])
       .then(([profile, hist]) => {
         setMe(profile);
         setHistory(hist);
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load logbook."));
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load logbook."))
+      .finally(() => setLoading(false));
   };
 
+  // Only reset and fetch when `open` transitions to true (never wiped by parent re-renders).
   useEffect(() => {
     if (!open) return;
     setReveal(null);
     setIssuedCode(null);
+    setConfirmRegen(false);
+    setConfirmRestore(false);
     setSyncMsg(null);
     loadData();
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
   const handleGenerateCode = async () => {
+    if (me?.hasRecoveryCode && !confirmRegen) {
+      setConfirmRegen(true);
+      return;
+    }
+    setConfirmRegen(false);
     setBusy(true);
     setSyncMsg(null);
     try {
       const res = await api.issueRecoveryCode();
       setIssuedCode(res.code);
+      setMe((prev) => (prev ? { ...prev, hasRecoveryCode: true } : prev));
       setSyncMsg("Save this code somewhere safe — it is only shown once.");
     } catch (err: unknown) {
       setSyncMsg(err instanceof Error ? err.message : "Could not generate code.");
@@ -67,6 +80,11 @@ export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: Logb
   const handleRestore = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!restoreCode.trim()) return;
+    if (!confirmRestore) {
+      setConfirmRestore(true);
+      return;
+    }
+    setConfirmRestore(false);
     setBusy(true);
     setSyncMsg(null);
     try {
@@ -83,12 +101,18 @@ export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: Logb
   };
 
   const inspectPastAscent = async (num: number) => {
+    setError(null);
     try {
       const res = await api.getArchiveReveal(num);
       setReveal(res);
-    } catch {
-      onClose();
-      onSelectAscent(num);
+    } catch (err: unknown) {
+      // Only navigate to play if the server explicitly says 404 (not yet a past puzzle).
+      if (err instanceof ApiError && err.status === 404) {
+        onClose();
+        onSelectAscent(num);
+      } else {
+        setError(err instanceof Error ? err.message : "Could not load past ascent.");
+      }
     }
   };
 
@@ -102,7 +126,7 @@ export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: Logb
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card modal-wide">
+      <div ref={cardRef} className="modal-card modal-wide" tabIndex={-1}>
         <div className="modal-head">
           <div>
             <h2 id="logbook-title">Carnet (Logbook)</h2>
@@ -114,6 +138,7 @@ export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: Logb
         </div>
 
         {error && <p className="error-inline">{error}</p>}
+        {loading && !me && <p className="muted small">Loading logbook…</p>}
 
         {me && (
           <div className="stats-grid">
@@ -166,10 +191,10 @@ export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: Logb
               <div className="history-list">
                 {history.entries.map((entry) => (
                   <button
-                    key={String(entry.number)}
+                    key={entry.number}
                     type="button"
                     className="history-row"
-                    onClick={() => inspectPastAscent(Number(entry.number))}
+                    onClick={() => inspectPastAscent(entry.number)}
                   >
                     <span>
                       {entry.summited ? "▲" : "△"} <strong>#{entry.number}</strong>{" "}
@@ -189,9 +214,21 @@ export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: Logb
         <div className="sync-section">
           <div className="legend-title">Sync to another device (no email needed)</div>
           <div className="action-row">
-            <button type="button" className="btn-toggle" disabled={busy} onClick={handleGenerateCode}>
-              {me?.hasRecoveryCode ? "Regenerate recovery code" : "Generate recovery code"}
-            </button>
+            {confirmRegen ? (
+              <>
+                <span className="muted small">Invalidates your previous code:</span>
+                <button type="button" className="btn-primary" disabled={busy} onClick={handleGenerateCode}>
+                  Confirm regenerate
+                </button>
+                <button type="button" className="btn-link" onClick={() => setConfirmRegen(false)}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn-toggle" disabled={busy} onClick={handleGenerateCode}>
+                {me?.hasRecoveryCode ? "Regenerate recovery code" : "Generate recovery code"}
+              </button>
+            )}
           </div>
           {issuedCode && (
             <div className="code-box">
@@ -211,14 +248,27 @@ export function LogbookModal({ open, onRestored, onSelectAscent, onClose }: Logb
               name="recoveryCode"
               type="text"
               value={restoreCode}
-              onChange={(e) => setRestoreCode(e.target.value)}
+              onChange={(e) => {
+                setRestoreCode(e.target.value);
+                setConfirmRestore(false);
+              }}
               placeholder="Paste recovery code to restore…"
               autoComplete="off"
             />
             <button type="submit" className="btn-toggle" disabled={busy || !restoreCode.trim()}>
-              Restore
+              {confirmRestore ? "Confirm restore" : "Restore"}
             </button>
           </form>
+          {confirmRestore && (
+            <p className="muted small">
+              Restoring replaces this browser&apos;s current anonymous progress. Click{" "}
+              <strong>Confirm restore</strong> to continue, or{" "}
+              <button type="button" className="btn-link" onClick={() => setConfirmRestore(false)}>
+                cancel
+              </button>
+              .
+            </p>
+          )}
           {syncMsg && <p className="muted small">{syncMsg}</p>}
         </div>
       </div>

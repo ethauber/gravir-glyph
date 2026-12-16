@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useRef } from "react";
+import { useModalFocus } from "./use-modal-focus";
 
 interface HowToPlayModalProps {
   open: boolean;
@@ -6,14 +7,8 @@ interface HowToPlayModalProps {
 }
 
 export function HowToPlayModal({ open, onClose }: HowToPlayModalProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(open, cardRef, onClose);
 
   if (!open) return null;
 
@@ -27,7 +22,7 @@ export function HowToPlayModal({ open, onClose }: HowToPlayModalProps) {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card">
+      <div ref={cardRef} className="modal-card" tabIndex={-1}>
         <div className="modal-head">
           <div className="title-row">
             <h2 id="howto-title">How To Play</h2>

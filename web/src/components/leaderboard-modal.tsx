@@ -1,54 +1,59 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type LeaderboardResponse } from "../api/client";
+import { useModalFocus } from "./use-modal-focus";
 
 interface LeaderboardModalProps {
   open: boolean;
   puzzleNumber: number;
-  currentDisplayName: string;
-  onDisplayNameChanged: (name: string) => void;
   onClose: () => void;
 }
 
-function formatSolveMs(ms: number | string | null | undefined): string {
+function formatSolveMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "—";
-  const sec = Math.max(0, Math.round(Number(ms) / 1000));
+  const sec = Math.max(0, Math.round(ms / 1000));
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
-export function LeaderboardModal({
-  open,
-  puzzleNumber,
-  currentDisplayName,
-  onDisplayNameChanged,
-  onClose,
-}: LeaderboardModalProps) {
+export function LeaderboardModal({ open, puzzleNumber, onClose }: LeaderboardModalProps) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(open, cardRef, onClose);
+
   const [board, setBoard] = useState<LeaderboardResponse | null>(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [nameInput, setNameInput] = useState(currentDisplayName);
+  const [nameInput, setNameInput] = useState("");
   const [nameMsg, setNameMsg] = useState<string | null>(null);
   const [savingName, setSavingName] = useState(false);
 
-  useEffect(() => {
-    setNameInput(currentDisplayName);
-  }, [currentDisplayName]);
-
+  // Only reset & fetch when opening or switching puzzleNumber (never on parent re-renders).
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
+    setBoard(null);
+    setLoading(true);
     setError(null);
     setNameMsg(null);
-    api
-      .getLeaderboard(puzzleNumber)
-      .then(setBoard)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load leaderboard."));
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+    Promise.all([api.getLeaderboard(puzzleNumber), api.getMe()])
+      .then(([b, me]) => {
+        if (cancelled) return;
+        setBoard(b);
+        setNameInput(me.displayName === "Anonymous climber" ? "" : me.displayName);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Could not load leaderboard.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, puzzleNumber, onClose]);
+  }, [open, puzzleNumber]);
 
   if (!open) return null;
 
@@ -59,7 +64,7 @@ export function LeaderboardModal({
     setNameMsg(null);
     try {
       const updated = await api.setDisplayName(nameInput.trim());
-      onDisplayNameChanged(updated.displayName);
+      setNameInput(updated.displayName);
       setNameMsg("Saved!");
       const refreshed = await api.getLeaderboard(puzzleNumber);
       setBoard(refreshed);
@@ -80,7 +85,7 @@ export function LeaderboardModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card modal-wide">
+      <div ref={cardRef} className="modal-card modal-wide" tabIndex={-1}>
         <div className="modal-head">
           <h2 id="board-title">Ascent #{puzzleNumber} Leaderboard</h2>
           <button type="button" className="modal-close" onClick={onClose} aria-label="Close">
@@ -96,7 +101,7 @@ export function LeaderboardModal({
             value={nameInput}
             onChange={(e) => setNameInput(e.target.value)}
             maxLength={24}
-            placeholder="Your climber name…"
+            placeholder="Set your climber name…"
           />
           <button type="submit" className="btn-toggle" disabled={savingName || !nameInput.trim()}>
             Save name
@@ -105,15 +110,16 @@ export function LeaderboardModal({
         {nameMsg && <p className="muted small">{nameMsg}</p>}
 
         {error && <p className="error-inline">{error}</p>}
+        {loading && <p className="muted small">Loading leaderboard…</p>}
 
-        {board && board.top.length === 0 && (
-          <p className="muted">No finishes on Ascent #{puzzleNumber} yet — be the first to summit!</p>
+        {!loading && board && board.top.length === 0 && (
+          <p className="muted">No summits on Ascent #{puzzleNumber} yet — be the first!</p>
         )}
 
-        {board && board.top.length > 0 && (
+        {!loading && board && board.top.length > 0 && (
           <ol className="board-list">
-            {board.top.map((row) => (
-              <li key={`${row.rank}-${row.displayName}`} className={`board-row ${row.isYou ? "is-you" : ""}`}>
+            {board.top.map((row, idx) => (
+              <li key={`${row.rank}-${idx}`} className={`board-row ${row.isYou ? "is-you" : ""}`}>
                 <span className="board-rank">#{row.rank}</span>
                 <span className="board-name">
                   {row.displayName} {row.isYou && <em className="you-tag">(you)</em>}
@@ -126,7 +132,7 @@ export function LeaderboardModal({
           </ol>
         )}
 
-        {board?.caller && !board.top.some((r) => r.isYou) && (
+        {!loading && board?.caller && !board.top.some((r) => r.isYou) && (
           <div className="board-caller">
             Your rank: <strong>#{board.caller.rank}</strong> · {board.caller.altitude} m
           </div>
