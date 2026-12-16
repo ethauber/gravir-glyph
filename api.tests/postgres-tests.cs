@@ -70,10 +70,8 @@ public class PostgresIntegrationTests
     [DockerFact]
     public async Task MigrationsImporterAndPostgresGameRepoEndToEnd()
     {
-        Assert.True(
-            DockerFactAttribute.IsDockerAvailable(),
-            "Docker daemon is required because REQUIRE_DOCKER_TESTS=1 is set.");
-
+        // When REQUIRE_DOCKER_TESTS=1, DockerFact never skips and Testcontainers connects directly to Docker
+        // (failing loudly if the daemon is unavailable without a flaky CLI subprocess timeout).
         await using var pg = new PostgreSqlBuilder("postgres:17-alpine").Build();
         await pg.StartAsync();
 
