@@ -10,10 +10,14 @@ namespace GravirGlyph.Api.Db;
 /// Lightweight in-memory fallback used only when ConnectionStrings__Db is omitted (local dev without Postgres).
 /// Production / Docker Compose always runs PostgresGameRepo.
 /// </summary>
-public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
+public sealed class InMemoryGameRepo(PuzzleStore store, TimeProvider? clock = null) : IGameRepo
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly ConcurrentDictionary<Guid, PlayerState> _players = new();
     private readonly ConcurrentDictionary<(Guid PlayerId, int PuzzleNumber), SessionState> _sessions = new();
+
+    private long ElapsedMs(SessionState s) =>
+        Math.Max(0, (long)(_clock.GetUtcNow() - s.StartedAt).TotalMilliseconds);
 
     public string StorageKind => "memory";
 
@@ -113,7 +117,7 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
 
     public Task RecordListenAsync(Guid playerId, PuzzleRecord puzzle)
     {
-        var s = _sessions.GetOrAdd((playerId, puzzle.Number), _ => new SessionState(puzzle.PublishDate));
+        var s = _sessions.GetOrAdd((playerId, puzzle.Number), _ => new SessionState(puzzle.PublishDate, _clock.GetUtcNow()));
         lock (s) { s.Listens++; }
         return Task.CompletedTask;
     }
@@ -131,13 +135,14 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
             feedback.Add(glyphSet.EvaluateSlot(i, t.Onset, t.Nucleus, t.Coda, slots[i]));
         }
 
-        var s = _sessions.GetOrAdd((playerId, puzzle.Number), _ => new SessionState(puzzle.PublishDate));
+        var s = _sessions.GetOrAdd((playerId, puzzle.Number), _ => new SessionState(puzzle.PublishDate, _clock.GetUtcNow()));
         lock (s)
         {
             s.LastSlots = slots.ToList();
             if (!s.Summited && !s.GaveUp)
             {
                 s.TotalGlyphChecks++;
+                s.DistinctGlyphInputs.Add(AltitudeCalculator.GlyphInputSignature(slots));
                 if (s.AllGlyphFeedback.Count < PostgresGameRepo.MaxStoredGlyphEvents)
                 {
                     s.AllGlyphFeedback.Add(feedback);
@@ -148,7 +153,18 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
                     s.AllGlyphFeedback[^1] = feedback;
                     s.PreSummitGlyphChecks[^1] = feedback;
                 }
-                s.Altitude = Math.Max(s.Altitude, AltitudeCalculator.Compute(puzzle.Slots.Count, s.PreSummitGlyphChecks, s.AnswerEvals));
+                var distinctAttempts = s.DistinctGlyphInputs.Count + s.DistinctWrongAnswers.Count;
+                s.Altitude = Math.Max(
+                    s.Altitude,
+                    AltitudeCalculator.Compute(
+                        puzzle.Slots.Count,
+                        s.PreSummitGlyphChecks,
+                        s.AnswerEvals,
+                        ElapsedMs(s),
+                        s.Listens,
+                        s.TotalGlyphChecks,
+                        distinctAttempts,
+                        s.ScoringVersion));
             }
             return Task.FromResult(new GlyphSubmissionResponse(feedback, feedback.All(f => f.Solved), s.Altitude));
         }
@@ -157,7 +173,7 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
     public Task<AnswerResponse> SubmitAnswerAsync(Guid playerId, PuzzleRecord puzzle, string text)
     {
         var eval = AnswerMatcher.Evaluate(text, puzzle.Answer, puzzle.Accepted);
-        var s = _sessions.GetOrAdd((playerId, puzzle.Number), _ => new SessionState(puzzle.PublishDate));
+        var s = _sessions.GetOrAdd((playerId, puzzle.Number), _ => new SessionState(puzzle.PublishDate, _clock.GetUtcNow()));
         lock (s)
         {
             if (s.Summited || s.GaveUp)
@@ -172,8 +188,26 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
                 ));
             }
 
+            var elapsedMs = ElapsedMs(s);
             s.AnswerEvals.Add(eval);
-            s.Altitude = Math.Max(s.Altitude, AltitudeCalculator.Compute(puzzle.Slots.Count, s.PreSummitGlyphChecks, s.AnswerEvals));
+            if (!eval.Solved)
+            {
+                var norm = AnswerMatcher.Normalize(text);
+                if (!string.IsNullOrEmpty(norm))
+                    s.DistinctWrongAnswers.Add(norm);
+            }
+            var distinctAttempts = s.DistinctGlyphInputs.Count + s.DistinctWrongAnswers.Count;
+            s.Altitude = Math.Max(
+                s.Altitude,
+                AltitudeCalculator.Compute(
+                    puzzle.Slots.Count,
+                    s.PreSummitGlyphChecks,
+                    s.AnswerEvals,
+                    elapsedMs,
+                    s.Listens,
+                    s.TotalGlyphChecks,
+                    distinctAttempts,
+                    s.ScoringVersion));
             var resp = new AnswerResponse(
                 eval.Solved,
                 eval.Words,
@@ -187,7 +221,7 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
             if (eval.Solved)
             {
                 s.Summited = true;
-                s.SolveMs = (int)Math.Clamp((DateTimeOffset.UtcNow - s.StartedAt).TotalMilliseconds, 0, int.MaxValue);
+                s.SolveMs = (int)Math.Clamp(elapsedMs, 0, int.MaxValue);
             }
 
             return Task.FromResult(resp);
@@ -203,8 +237,14 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
         {
             if (!s.Summited && !s.GaveUp)
             {
-                if (s.TotalGlyphChecks == 0 && s.AnswerEvals.Count == 0)
+                var totalAttempts = s.TotalGlyphChecks + s.AnswerEvals.Count;
+                if (totalAttempts == 0)
                     return Task.FromResult(new GiveUpAttemptResult(false, null, "Make at least one guess or sound check before giving up."));
+                if (s.ScoringVersion > AltitudeCalculator.LegacyVersion)
+                {
+                    var distinctAttempts = s.DistinctGlyphInputs.Count + s.DistinctWrongAnswers.Count;
+                    s.Altitude = Math.Max(s.Altitude, AltitudeCalculator.ComputeEffortFloor(ElapsedMs(s), distinctAttempts));
+                }
                 s.GaveUp = true;
             }
             return Task.FromResult(new GiveUpAttemptResult(true, new GiveUpResponse(s.Altitude, puzzle.Heard, puzzle.Answer), null));
@@ -213,24 +253,84 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
 
     public Task<LeaderboardResponse> GetLeaderboardAsync(int puzzleNumber, Guid? viewerId)
     {
-        var rows = _sessions
-            .Where(kv => kv.Key.PuzzleNumber == puzzleNumber && kv.Value.Summited)
+        var ordered = _sessions
+            .Where(kv => kv.Key.PuzzleNumber == puzzleNumber && (kv.Value.Summited || kv.Value.GaveUp))
             .Select(kv =>
             {
                 var pid = kv.Key.PlayerId;
                 var name = _players.TryGetValue(pid, out var p) && p.DisplayName is not null
                     ? p.DisplayName
                     : PlayerAuth.DefaultDisplayName(pid);
-                return (pid, name, kv.Value.Altitude, kv.Value.SolveMs);
+                return (pid, name, kv.Value.Altitude, kv.Value.Summited, kv.Value.SolveMs);
             })
             .OrderByDescending(x => x.Altitude)
+            .ThenByDescending(x => x.Summited)
             .ThenBy(x => x.SolveMs ?? int.MaxValue)
-            .Select((x, idx) => new LeaderboardEntry(idx + 1, x.name, x.Altitude, x.SolveMs, viewerId is { } v && v == x.pid))
             .ToList();
+
+        var rows = new List<LeaderboardEntry>(ordered.Count);
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var x = ordered[i];
+            var rank = i > 0 &&
+                ordered[i - 1].Altitude == x.Altitude &&
+                ordered[i - 1].Summited == x.Summited &&
+                ordered[i - 1].SolveMs == x.SolveMs
+                ? rows[i - 1].Rank
+                : i + 1;
+            rows.Add(new LeaderboardEntry(rank, x.name, x.Altitude, x.SolveMs, viewerId is { } v && v == x.pid, x.Summited));
+        }
 
         var top = rows.Take(20).ToList();
         var caller = viewerId is { } vid ? rows.FirstOrDefault(r => r.IsYou) : null;
         return Task.FromResult(new LeaderboardResponse(puzzleNumber, top, caller));
+    }
+
+    public Task<OverallLeaderboardResponse> GetOverallLeaderboardAsync(Guid? viewerId)
+    {
+        var grouped = _sessions
+            .Where(kv => kv.Value.Summited || kv.Value.GaveUp)
+            .GroupBy(kv => kv.Key.PlayerId)
+            .Select(g =>
+            {
+                var pid = g.Key;
+                var name = _players.TryGetValue(pid, out var p) && p.DisplayName is not null
+                    ? p.DisplayName
+                    : PlayerAuth.DefaultDisplayName(pid);
+                var list = g.Select(kv => kv.Value).ToList();
+                var totalElevation = list.Sum(s => s.Altitude);
+                var summits = list.Count(s => s.Summited);
+                var solveTimes = list.Where(s => s.Summited && s.SolveMs.HasValue).Select(s => (double)s.SolveMs!.Value).ToList();
+                var avgSolve = solveTimes.Count > 0 ? solveTimes.Average() : double.MaxValue;
+                return (pid, name, totalElevation, summits, ascents: list.Count, avgSolve);
+            })
+            .OrderByDescending(x => x.totalElevation)
+            .ThenByDescending(x => x.summits)
+            .ThenBy(x => x.avgSolve)
+            .ToList();
+
+        var rows = new List<OverallLeaderboardEntry>(grouped.Count);
+        for (var i = 0; i < grouped.Count; i++)
+        {
+            var x = grouped[i];
+            var rank = i > 0 &&
+                grouped[i - 1].totalElevation == x.totalElevation &&
+                grouped[i - 1].summits == x.summits &&
+                Math.Abs(grouped[i - 1].avgSolve - x.avgSolve) < 0.001
+                ? rows[i - 1].Rank
+                : i + 1;
+            rows.Add(new OverallLeaderboardEntry(rank, x.name, x.totalElevation, x.summits, x.ascents, viewerId is { } v && v == x.pid));
+        }
+
+        var top = rows.Take(20).ToList();
+        var caller = viewerId is { } vid ? rows.FirstOrDefault(r => r.IsYou) : null;
+        return Task.FromResult(new OverallLeaderboardResponse(top, caller));
+    }
+
+    public Task ResetSessionAsync(Guid playerId, int puzzleNumber)
+    {
+        _sessions.TryRemove((playerId, puzzleNumber), out _);
+        return Task.CompletedTask;
     }
 
     public Task<MeProfileResponse> GetMeProfileAsync(Guid playerId, DateOnly today)
@@ -261,7 +361,7 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
             {
                 var p = store.GetByNumber(kv.Key.PuzzleNumber, today, allowFuture: true);
                 var s = kv.Value;
-                var isPast = p is not null && p.PublishDate < today;
+                var canReveal = p is not null && p.PublishDate < today && (s.Summited || s.GaveUp);
                 return new HistoryEntry(
                     kv.Key.PuzzleNumber,
                     (p?.PublishDate ?? s.PublishDate).ToString("yyyy-MM-dd"),
@@ -271,8 +371,8 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
                     s.TotalGlyphChecks,
                     s.AnswerEvals.Count(e => !e.Solved),
                     s.SolveMs,
-                    isPast ? p!.Heard : null,
-                    isPast ? p!.Answer : null
+                    canReveal ? p!.Heard : null,
+                    canReveal ? p!.Answer : null
                 );
             })
             .ToList();
@@ -285,8 +385,14 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
 
     public Task<ArchiveRevealResponse?> GetArchiveRevealAsync(int puzzleNumber, DateOnly today, Guid? viewerId)
     {
+        if (viewerId is not { } vid)
+            return Task.FromResult<ArchiveRevealResponse?>(null);
+
         var puzzle = store.GetByNumber(puzzleNumber, today, allowFuture: true);
         if (puzzle is null || puzzle.PublishDate >= today)
+            return Task.FromResult<ArchiveRevealResponse?>(null);
+
+        if (!_sessions.TryGetValue((vid, puzzleNumber), out var own) || (!own.Summited && !own.GaveUp))
             return Task.FromResult<ArchiveRevealResponse?>(null);
 
         var all = _sessions.Where(kv => kv.Key.PuzzleNumber == puzzleNumber).Select(kv => kv.Value).ToList();
@@ -299,14 +405,6 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
             median = sorted[sorted.Count / 2];
         }
 
-        int? yourAlt = null;
-        bool? yourSummited = null;
-        if (viewerId is { } vid && _sessions.TryGetValue((vid, puzzleNumber), out var own))
-        {
-            yourAlt = own.Altitude;
-            yourSummited = own.Summited;
-        }
-
         return Task.FromResult<ArchiveRevealResponse?>(new ArchiveRevealResponse(
             puzzle.Number,
             puzzle.PublishDate.ToString("yyyy-MM-dd"),
@@ -317,8 +415,8 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
             total,
             pct,
             median,
-            yourAlt,
-            yourSummited
+            own.Altitude,
+            own.Summited
         ));
     }
 
@@ -329,16 +427,19 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
         public byte[]? RecoveryHash { get; set; }
     }
 
-    private sealed class SessionState(DateOnly publishDate)
+    private sealed class SessionState(DateOnly publishDate, DateTimeOffset startedAt)
     {
         public DateOnly PublishDate { get; } = publishDate;
-        public DateTimeOffset StartedAt { get; } = DateTimeOffset.UtcNow;
+        public DateTimeOffset StartedAt { get; } = startedAt;
+        public int ScoringVersion { get; } = AltitudeCalculator.CurrentVersion;
         public bool Summited { get; set; }
         public bool GaveUp { get; set; }
         public int Altitude { get; set; }
         public int Listens { get; set; }
         public int TotalGlyphChecks { get; set; }
         public int? SolveMs { get; set; }
+        public HashSet<string> DistinctGlyphInputs { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> DistinctWrongAnswers { get; } = new(StringComparer.Ordinal);
         public List<IReadOnlyList<SlotFeedback>> PreSummitGlyphChecks { get; } = [];
         public List<IReadOnlyList<SlotFeedback>> AllGlyphFeedback { get; } = [];
         public IReadOnlyList<SlotInput>? LastSlots { get; set; }

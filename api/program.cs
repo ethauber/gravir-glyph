@@ -92,6 +92,14 @@ var allowFuturePuzzles = string.Equals(
     "true",
     StringComparison.OrdinalIgnoreCase);
 
+// Local-only admin preview mode: NEVER enabled outside Development.
+var localAdminMode = builder.Environment.IsDevelopment() && string.Equals(
+    builder.Configuration["LOCAL_ADMIN_MODE"],
+    "true",
+    StringComparison.OrdinalIgnoreCase);
+if (localAdminMode)
+    allowFuturePuzzles = true;
+
 // Strict numeric JSON emits pure `number` in OpenAPI 3.1 instead of `number | string`.
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
@@ -100,7 +108,7 @@ builder.Services.AddMemoryCache();
 builder.Services.AddOpenApi();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(glyphSet);
-builder.Services.AddSingleton(new ApiRuntimeOptions(sessionKey, allowFuturePuzzles, builder.Environment.IsDevelopment()));
+builder.Services.AddSingleton(new ApiRuntimeOptions(sessionKey, allowFuturePuzzles, builder.Environment.IsDevelopment(), localAdminMode));
 builder.Services.AddSingleton(new PlayerMintLimiter(permitLimitPerMinute: 40));
 
 if (!string.IsNullOrWhiteSpace(connString))
@@ -132,7 +140,7 @@ else
         throw new InvalidOperationException("ConnectionStrings__Db is not set. In-memory fallback is only allowed in Development.");
 
     var puzzleStore = new PuzzleStore(manifestPath, glyphSet);
-    builder.Services.AddSingleton<IGameRepo>(new InMemoryGameRepo(puzzleStore));
+    builder.Services.AddSingleton<IGameRepo>(sp => new InMemoryGameRepo(puzzleStore, sp.GetRequiredService<TimeProvider>()));
 }
 
 // Trust Caddy on private Docker bridge networks so per-IP rate limits see real client IPs.

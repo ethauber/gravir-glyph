@@ -1,4 +1,4 @@
-.PHONY: audio test dev-api dev-web up down publish deploy
+.PHONY: audio test dev-api dev-admin-api dev-web up down publish deploy
 
 SSH_KEY ?= $(HOME)/.ssh/github_ed25519
 SSH_CMD = ssh -i $(SSH_KEY) -o IdentitiesOnly=yes
@@ -12,6 +12,9 @@ test:
 
 dev-api:
 	ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5080 dotnet run --project api/gravir-glyph.api.csproj --no-launch-profile
+
+dev-admin-api:
+	ASPNETCORE_ENVIRONMENT=Development ALLOW_FUTURE_PUZZLES=true LOCAL_ADMIN_MODE=true ASPNETCORE_URLS=http://localhost:5080 dotnet run --project api/gravir-glyph.api.csproj --no-launch-profile
 
 dev-web:
 	cd web && npm run dev

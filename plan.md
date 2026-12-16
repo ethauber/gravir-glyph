@@ -19,13 +19,15 @@ Each day has one **ascent**: a short audio clip spoken like French whose pronunc
 - Single versioned source of truth shared by API, web client, and content tools (`glyph_set_version` stored per puzzle).
 - ~16 consonants (Visible Speech SVG strokes: manner = shape, place = orientation, voicing = filled/hollow dot) and ~10 vowels (Chladni pattern: mode `(m,n)` = height/backness, round/square plate = rounding). Generated programmatically from features.
 
-### Altitude Scoring (0–1000 m, monotonic)
-- **Glyphs (up to 400 m):** Split evenly across slots and parts; credited immediately on match (`×0.8` per submission, floored at `40%` so unlimited decoder checks have bounded impact).
-- **Summit (up to 600 m):** `600 × 0.85^(wrong answers) × hint factors` (Sonogramme `×0.8`, Oscillo `×0.75`; Cadran reveals 1 slot for `0 m`).
-- **Summit credit:** Unclaimed glyph parts are credited at next-submission rate on solve (direct solve with 0 glyph submissions = `1000 m`).
-- Giving up requires at least one guess or sound check, keeps earned metres in your logbook, and does **not** place on the leaderboard (summits only). Listens are unranked.
-- Constants live in one versioned file (`scoring_version` stored per puzzle and per session). Leaderboard ranks summits by `altitude DESC, solve_ms ASC` (`solve_ms` measured from first interaction in SQL).
-- **Known casual-game limits:** Anonymous cookie identity means a determined cheater could give up in one browser session and replay the answer in another; accepted for a casual daily puzzle without accounts. Local-midnight rollover (`UTC-12..UTC+14`) also means tomorrow's UTC puzzle becomes playable up to 14 hours early in eastern timezones (archive/history reveals remain capped at server UTC today). Streaks count distinct summited puzzle dates (including past archive summits).
+### Altitude Scoring (v2: dynamic peak 1000–1150 m, monotonic)
+- **Dynamic peak:** `1000 m` for ≤3 syllables, `+50 m` per extra syllable up to `1150 m` (legacy `scoring_version = 1` sessions keep their `1000 m` scale and coexist on cumulative leaderboards; existing v1 puzzles #1–#4 are 3–4 slots).
+- **Glyphs (40% of peak):** Split evenly across slots; credited immediately on match (`×0.8` per submission, floored at `40%` so unlimited decoder checks have bounded impact).
+- **Summit (60% of peak):** `answerPool × 0.85^(wrong answers) × hint factors` (Sonogramme `×0.8`, Oscillo `×0.75`; Cadran reveals 1 slot for `0 m`). Unclaimed glyphs are credited at next-submission rate on solve.
+- **Summit precision (v2):** First 2 listens free (`-8 m` per extra listen, max `-80 m`; listens are client-reported / honor-system); first 10s free (`-1 m` per 3s after 10s, max `-60 m`).
+- **Effort floor (v2, up to 250 m):** Immediate give-up (`<15s` with `<2` distinct attempts) stays `0 m`. Spending `≥15s` earns `+100 m`, plus `+50 m` per **distinct** wrong guess or glyph input (up to 3 = `+150 m`).
+- **Give-up & leaderboards:** Giving up requires at least one guess or sound check, locks the session, keeps earned metres (including effort floor), and records the run on both the per-ascent board (`△ ended`, ranked by `altitude DESC, summited DESC, solve_ms ASC`) and the **Overall** cumulative elevation board (`GET /api/leaderboard/overall`, 60s cached).
+- Constants live in one versioned file (`scoring_version` stored per puzzle and per session, honored on in-progress sessions).
+- **Known casual-game limits:** Anonymous cookie identity means a determined cheater could give up in one browser session and replay the answer in another, and distinct nonsense guesses + waiting 15s can still earn the 250 m effort floor (identical repeats are collapsed); accepted for a casual daily puzzle without accounts. Local-midnight rollover (`UTC-12..UTC+14`) also means tomorrow's UTC puzzle becomes playable up to 14 hours early in eastern timezones (archive/history reveals remain capped at server UTC today AND gated on a completed session). Streaks count distinct summited puzzle dates (including past archive summits).
 
 ---
 
@@ -41,7 +43,7 @@ Each day has one **ascent**: a short audio clip spoken like French whose pronunc
 - Repo is public; `content/` and `build/` are gitignored. Never commit puzzle answers or audio.
 - Audio files use random 128-bit IDs (`/audio/<hex>.m4a`).
 - `make publish`: rsync `build/audio/` to `/opt/app/data/content/audio/`, then stream `build/manifest.json` over SSH stdin to `api import -` (manifest never lands on server disk).
-- **Reveal rule:** `publish_date < CURRENT_DATE` (UTC) enforced directly in SQL. Requesting today's or future puzzles via archive returns `404`.
+- **Reveal rule:** `publish_date < CURRENT_DATE` (UTC) AND a completed caller session (`summited OR gave_up`) enforced directly in SQL. Requesting today's, future, or uncompleted past puzzles via `/api/archive/{number}` returns `404`.
 - `/api/puzzle/today` never returns glyph IDs, answers, or hint clip URLs (hint URLs return only after unlock).
 
 ---
@@ -54,9 +56,8 @@ Managed via numbered SQL files in `api/migrations/` applied in a transaction at 
 - `puzzle_slots (puzzle_number FK, idx, onset, nucleus, coda, rhythm, contour, PK(puzzle_number, idx))`
 - `puzzle_hints (puzzle_number FK, kind, clip_id, slot_idx, PK(puzzle_number, kind))`
 - `players (id uuid PK, display_name UNIQUE CI nullable, recovery_hash bytea nullable, created_at)`
-- `sessions (id uuid PK, player_id FK, puzzle_number FK, started_at, ended_at, summited, altitude, UNIQUE(player_id, puzzle_number))`
+- `sessions (id uuid PK, player_id FK, puzzle_number FK, started_at, ended_at, summited, gave_up, scoring_version, altitude, solve_ms, listens, glyph_checks, UNIQUE(player_id, puzzle_number))` with partial leaderboard indexes (`sessions_completed_leaderboard_idx`, `sessions_overall_leaderboard_idx`)
 - `events (id bigserial PK, session_id FK, kind, payload jsonb, altitude_after, at)`
-- `scores (session_id PK FK, puzzle_number, player_id, altitude, solve_ms)` indexed on `(puzzle_number, altitude DESC, solve_ms ASC)`
 
 **Import rules:** Validate glyph IDs + audio existence on `/srv/audio`, upsert in one transaction, reject edits where `publish_date <= CURRENT_DATE` unless `--fix` (alternates only), warn on gaps in the next 14 days.
 
@@ -80,11 +81,14 @@ Managed via numbered SQL files in `api/migrations/` applied in a transaction at 
 | POST | `/api/hint/{name}` | Unlock hint → clip URL (+ slot index for Cadran) |
 | POST | `/api/answer` | `{text}` → per-word feedback, summit on solve |
 | POST | `/api/give-up` | Freeze session, keep earned altitude |
-| GET | `/api/leaderboard/today` | Top 20 + caller rank |
+| GET | `/api/leaderboard/today` | Per-ascent Top 20 + caller rank (summits + ended runs) |
+| GET | `/api/leaderboard/overall` | Overall cumulative elevation Top 20 + caller rank (60s cached) |
 | GET | `/api/me` | Profile, streaks, total elevation, summits |
-| GET | `/api/me/history` | Paginated logbook (`before`, `limit=30`) + past reveals |
-| GET | `/api/puzzles` | Archive list (`publish_date < today`) |
-| GET | `/api/puzzles/{number}` | Past puzzle reveal + stats (`404` if not past) |
+| GET | `/api/me/history` | Paginated logbook (`before`, `limit=30`) + reveals for completed past ascents |
+| GET | `/api/puzzles` | Available ascents list |
+| GET | `/api/puzzles/{number}` | Playable puzzle snapshot |
+| GET | `/api/archive/{number}` | Past puzzle reveal + stats (`404` if not past or caller hasn't completed it) |
+| GET/POST | `/api/admin/puzzles/{number}[/reset]` | Local-only dev preview & session reset (`Development` + `LOCAL_ADMIN_MODE=true` + loopback IP only) |
 
 ---
 

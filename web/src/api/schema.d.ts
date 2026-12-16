@@ -260,6 +260,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/leaderboard/overall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetOverallLeaderboard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/puzzles/{number}/leaderboard": {
         parameters: {
             query?: never;
@@ -324,10 +340,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/puzzles/{number}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AdminPreviewPuzzle"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/puzzles/{number}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AdminResetSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AdminPuzzlePreview: {
+            /** Format: int32 */
+            number: number;
+            date: string;
+            heard: string;
+            answer: string;
+            accepted: string[];
+            slots: components["schemas"]["PuzzleSlot"][];
+        };
         AnswerRequest: {
             text: null | string;
         };
@@ -400,6 +457,8 @@ export interface components {
             /** Format: int32 */
             puzzlesLoaded: number;
             storage: string;
+            /** @default false */
+            localAdmin: boolean;
         };
         HistoryEntry: {
             /** Format: int32 */
@@ -432,6 +491,8 @@ export interface components {
             /** Format: int32 */
             solveMs: null | number;
             isYou: boolean;
+            /** @default true */
+            summited: boolean;
         };
         LeaderboardResponse: {
             /** Format: int32 */
@@ -450,6 +511,22 @@ export interface components {
             totalElevation: number;
             /** Format: int32 */
             summitCount: number;
+        };
+        OverallLeaderboardEntry: {
+            /** Format: int32 */
+            rank: number;
+            displayName: string;
+            /** Format: int32 */
+            totalElevation: number;
+            /** Format: int32 */
+            summits: number;
+            /** Format: int32 */
+            ascentsPlayed: number;
+            isYou: boolean;
+        };
+        OverallLeaderboardResponse: {
+            top: components["schemas"]["OverallLeaderboardEntry"][];
+            caller: null | components["schemas"]["OverallLeaderboardEntry"];
         };
         PlayerProfile: {
             /** Format: uuid */
@@ -510,6 +587,8 @@ export interface components {
             clipUrl: string;
             /** Format: int32 */
             slotCount: number;
+            /** Format: int32 */
+            maxAltitude: number;
             rhythm: string[];
             contour: number[];
             session: null | components["schemas"]["SessionSnapshot"];
@@ -913,6 +992,26 @@ export interface operations {
             };
         };
     };
+    GetOverallLeaderboard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverallLeaderboardResponse"];
+                };
+            };
+        };
+    };
     GetLeaderboardByNumber: {
         parameters: {
             query?: {
@@ -1004,6 +1103,62 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ArchiveRevealResponse"];
                 };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AdminPreviewPuzzle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPuzzlePreview"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AdminResetSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Not Found */
             404: {

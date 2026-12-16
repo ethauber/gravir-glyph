@@ -1,13 +1,15 @@
+using System.Net;
 using System.Threading.RateLimiting;
 using GravirGlyph.Api.Db;
 using GravirGlyph.Api.Glyphs;
 using GravirGlyph.Api.Players;
 using GravirGlyph.Api.Puzzles;
+using GravirGlyph.Api.Scoring;
 using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace GravirGlyph.Api.Endpoints;
 
-public sealed record ApiRuntimeOptions(string SessionKey, bool AllowFuturePuzzles, bool IsDevelopment);
+public sealed record ApiRuntimeOptions(string SessionKey, bool AllowFuturePuzzles, bool IsDevelopment, bool LocalAdminMode = false);
 
 /// <summary>
 /// Rate-limits minting brand-new anonymous player rows per IP /64 so cookieless clients
@@ -98,6 +100,7 @@ public static class ApiEndpointExtensions
             (overrideDate ?? puzzle.PublishDate).ToString("yyyy-MM-dd"),
             $"/audio/{puzzle.ClipId}.m4a",
             puzzle.Slots.Count,
+            AltitudeCalculator.MaxAltitudeForSlots(puzzle.Slots.Count),
             puzzle.Slots.Select(s => s.Rhythm).ToList(),
             puzzle.Slots.Select(s => s.Contour).ToList(),
             session
@@ -114,13 +117,24 @@ public static class ApiEndpointExtensions
         app.MapPlayerEndpoints();
         app.MapPuzzleEndpoints();
         app.MapLogbookEndpoints();
+        app.MapLocalAdminEndpoints();
         return app;
+    }
+
+    private static bool IsLoopbackRequest(HttpContext ctx)
+    {
+        var ip = ctx.Connection.RemoteIpAddress;
+        return ip is not null && IPAddress.IsLoopback(ip);
     }
 
     private static void MapHealthAndGlyphEndpoints(this WebApplication app)
     {
-        app.MapGet("/api/health", async (IGameRepo repo) =>
-            TypedResults.Ok(new HealthResponse("ok", await repo.GetPuzzleCountAsync(), repo.StorageKind)))
+        app.MapGet("/api/health", async (HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            TypedResults.Ok(new HealthResponse(
+                "ok",
+                await repo.GetPuzzleCountAsync(),
+                repo.StorageKind,
+                opts.IsDevelopment && opts.LocalAdminMode && IsLoopbackRequest(ctx))))
             .WithName("GetHealth");
 
         app.MapGet("/api/glyphs/set", (GlyphSet set) =>
@@ -323,6 +337,10 @@ public static class ApiEndpointExtensions
         app.MapGet("/api/leaderboard/today", (string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, TimeProvider clock) =>
             HandleLeaderboard(null, date, ctx, repo, opts, clock)).WithName("GetTodayLeaderboard");
 
+        app.MapGet("/api/leaderboard/overall", async (HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            TypedResults.Ok(await repo.GetOverallLeaderboardAsync(CookieAuth.TryGetPlayerId(ctx, opts))))
+            .WithName("GetOverallLeaderboard");
+
         app.MapGet("/api/puzzles/{number:int}/leaderboard", (int number, string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts, TimeProvider clock) =>
             HandleLeaderboard(number, date, ctx, repo, opts, clock)).WithName("GetLeaderboardByNumber");
 
@@ -351,5 +369,45 @@ public static class ApiEndpointExtensions
             var reveal = await repo.GetArchiveRevealAsync(number, ResolveRevealCutoff(date, clock), CookieAuth.TryGetPlayerId(ctx, opts));
             return reveal is null ? TypedResults.NotFound() : TypedResults.Ok(reveal);
         }).WithName("GetArchiveReveal");
+    }
+
+    private static void MapLocalAdminEndpoints(this WebApplication app)
+    {
+        var opts = app.Services.GetRequiredService<ApiRuntimeOptions>();
+        if (!opts.IsDevelopment || !opts.LocalAdminMode)
+            return;
+
+        app.MapGet("/api/admin/puzzles/{number:int}", async Task<Results<Ok<AdminPuzzlePreview>, NotFound>> (
+            int number, HttpContext ctx, IGameRepo repo, TimeProvider clock) =>
+        {
+            if (!IsLoopbackRequest(ctx))
+                return TypedResults.NotFound();
+
+            var puzzle = await repo.GetPuzzleByNumberAsync(number, ResolveDay(null, clock), allowFuture: true);
+            if (puzzle is null)
+                return TypedResults.NotFound();
+
+            return TypedResults.Ok(new AdminPuzzlePreview(
+                puzzle.Number,
+                puzzle.PublishDate.ToString("yyyy-MM-dd"),
+                puzzle.Heard,
+                puzzle.Answer,
+                puzzle.Accepted,
+                puzzle.Slots
+            ));
+        }).WithName("AdminPreviewPuzzle");
+
+        app.MapPost("/api/admin/puzzles/{number:int}/reset", async Task<Results<NoContent, NotFound>> (
+            int number, HttpContext ctx, IGameRepo repo) =>
+        {
+            if (!IsLoopbackRequest(ctx))
+                return TypedResults.NotFound();
+
+            var playerId = CookieAuth.TryGetPlayerId(ctx, opts);
+            if (playerId is { } pid)
+                await repo.ResetSessionAsync(pid, number);
+
+            return TypedResults.NoContent();
+        }).WithName("AdminResetSession");
     }
 }

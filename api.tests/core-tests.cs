@@ -218,10 +218,13 @@ public class AltitudeCalculatorTests
         new(solved, words.Select(w => new WordFeedback(w.word, w.status)).ToList(), 3);
 
     [Fact]
-    public void GivesFull1000OnImmediateSummitWithZeroGlyphChecks()
+    public void GivesDynamicPeakOnImmediateSummitWithZeroGlyphChecks()
     {
-        var alt = AltitudeCalculator.Compute(4, [], [Eval(true, ("coffee", "exact"), ("or", "exact"), ("tea", "exact"))]);
-        Assert.Equal(1000, alt);
+        Assert.Equal(1000, AltitudeCalculator.Compute(3, [], [Eval(true, ("get", "exact"), ("ready", "exact"))]));
+        Assert.Equal(1050, AltitudeCalculator.Compute(4, [], [Eval(true, ("coffee", "exact"), ("or", "exact"), ("tea", "exact"))]));
+        Assert.Equal(1100, AltitudeCalculator.Compute(5, [], [Eval(true, ("follow", "exact"), ("the", "exact"), ("leader", "exact"))]));
+        Assert.Equal(1150, AltitudeCalculator.Compute(6, [], [Eval(true)]));
+        Assert.Equal(1150, AltitudeCalculator.Compute(8, [], [Eval(true)]));
     }
 
     [Fact]
@@ -235,9 +238,9 @@ public class AltitudeCalculatorTests
         var a2 = AltitudeCalculator.Compute(4, [], [g1, g2]);
         var a3 = AltitudeCalculator.Compute(4, [], [g1, g2, g3]);
 
-        Assert.Equal(400, a1);
-        Assert.Equal(400, a2);
-        Assert.Equal(833, a3);
+        Assert.Equal(420, a1);
+        Assert.Equal(420, a2);
+        Assert.Equal(875, a3);
     }
 
     [Fact]
@@ -246,9 +249,49 @@ public class AltitudeCalculatorTests
         var empty = new[] { Slot(0, false), Slot(1, false), Slot(2, false), Slot(3, false) };
         var many = Enumerable.Repeat<IReadOnlyList<SlotFeedback>>(empty, 12).ToList();
 
-        Assert.Equal(760, AltitudeCalculator.Compute(4, many, [Eval(true)]));
+        Assert.Equal(798, AltitudeCalculator.Compute(4, many, [Eval(true)]));
         many.Add([Slot(0, true), Slot(1, false), Slot(2, false), Slot(3, false)]);
-        Assert.Equal(40, AltitudeCalculator.Compute(4, many, []));
+        // 13 glyph checks also earns the 150 m attempt effort floor (<15s, 3+ attempts), exceeding raw 42 m
+        Assert.Equal(150, AltitudeCalculator.Compute(4, many, []));
+    }
+
+    [Fact]
+    public void AppliesDynamicListenAndSpeedPrecisionAtSummitWithCaps()
+    {
+        // 4 slots => 1050 m peak; 2 listens & 10s are free
+        Assert.Equal(1050, AltitudeCalculator.Compute(4, [], [Eval(true)], elapsedMs: 10_000, listens: 2));
+        // 4 listens (-16 m) + 22s elapsed (12s over 10s => -4 m) => 1030 m
+        Assert.Equal(1030, AltitudeCalculator.Compute(4, [], [Eval(true)], elapsedMs: 22_000, listens: 4));
+        // Extreme listens & time cap at -80 m and -60 m => 1050 - 140 = 910 m
+        Assert.Equal(910, AltitudeCalculator.Compute(4, [], [Eval(true)], elapsedMs: 600_000, listens: 99));
+    }
+
+    [Fact]
+    public void EffortFloorRewardsTimeAndGuessesUpTo250WhileKeepingInstantGiveUpAtZero()
+    {
+        // Immediate give-up (<15s, 0 or 1 quick attempt) stays 0 m
+        Assert.Equal(0, AltitudeCalculator.ComputeEffortFloor(3_000, 0));
+        Assert.Equal(0, AltitudeCalculator.ComputeEffortFloor(14_999, 1));
+
+        // 15s+ gives 100 m + 50 m per attempt (up to 3 = 150 m) => max 250 m
+        Assert.Equal(100, AltitudeCalculator.ComputeEffortFloor(15_000, 0));
+        Assert.Equal(150, AltitudeCalculator.ComputeEffortFloor(15_000, 1));
+        Assert.Equal(200, AltitudeCalculator.ComputeEffortFloor(15_000, 2));
+        Assert.Equal(250, AltitudeCalculator.ComputeEffortFloor(15_000, 3));
+        Assert.Equal(250, AltitudeCalculator.ComputeEffortFloor(120_000, 10));
+
+        // Multiple quick attempts (<15s) earn 50 m each starting at 2 attempts (capped at 150 m)
+        Assert.Equal(100, AltitudeCalculator.ComputeEffortFloor(5_000, 2));
+        Assert.Equal(150, AltitudeCalculator.ComputeEffortFloor(5_000, 3));
+        Assert.Equal(150, AltitudeCalculator.ComputeEffortFloor(5_000, 7));
+    }
+
+    [Fact]
+    public void LegacyScoringVersionOneKeepsFlat1000PeakAndZeroEffortFloor()
+    {
+        Assert.Equal(1000, AltitudeCalculator.MaxAltitudeForSlots(5, AltitudeCalculator.LegacyVersion));
+        Assert.Equal(1000, AltitudeCalculator.Compute(4, [], [Eval(true)], elapsedMs: 60_000, listens: 10, scoringVersion: AltitudeCalculator.LegacyVersion));
+        Assert.Equal(0, AltitudeCalculator.Compute(4, [], [Eval(false), Eval(false), Eval(false)], elapsedMs: 30_000, scoringVersion: AltitudeCalculator.LegacyVersion));
     }
 }
 
@@ -375,12 +418,13 @@ public class GameRepoBehaviorTests
             Assert.NotNull(p1);
             Assert.NotNull(p2);
 
-            // Reveal rule: yesterday (#1) is revealed; today (#2) returns null (404)
-            Assert.NotNull(await repo.GetArchiveRevealAsync(1, today, null));
+            // Reveal rule: unauthenticated or uncompleted past puzzle (#1) returns null (404)
+            Assert.Null(await repo.GetArchiveRevealAsync(1, today, null));
             Assert.Null(await repo.GetArchiveRevealAsync(2, today, null));
 
             // Player plays yesterday + today, sets name, issues recovery code, restores
             var player = await repo.EnsurePlayerAsync(null);
+            Assert.Null(await repo.GetArchiveRevealAsync(1, today, player.Id));
             var nameRes = await repo.SetDisplayNameAsync(player.Id, "Alpiniste");
             Assert.Equal(DisplayNameStatus.Ok, nameRes.Status);
 
@@ -398,9 +442,15 @@ public class GameRepoBehaviorTests
             Assert.True(ans1.Solved);
             Assert.Equal(1000, ans1.Altitude);
 
+            // Now that player completed yesterday (#1), archive reveals #1 for player, still 404 for other player
+            Assert.NotNull(await repo.GetArchiveRevealAsync(1, today, player.Id));
+            Assert.Null(await repo.GetArchiveRevealAsync(1, today, other.Id));
+
             var ans2 = await repo.SubmitAnswerAsync(player.Id, p2!, "The shadow");
             Assert.True(ans2.Solved);
             Assert.Equal(1000, ans2.Altitude);
+            // Today (#2) STILL does not reveal via archive even after solving
+            Assert.Null(await repo.GetArchiveRevealAsync(2, today, player.Id));
 
             var me = await repo.GetMeProfileAsync(player.Id, today);
             Assert.Equal("Alpiniste", me.DisplayName);
@@ -458,9 +508,72 @@ public class GameRepoBehaviorTests
             Assert.False(snap.Summited);
             Assert.Equal(200, snap.Altitude);
 
-            // Gave-up sessions do not place on the summit leaderboard
+            // Gave-up sessions are recorded on the per-ascent leaderboard with Summited = false
             var board = await repo.GetLeaderboardAsync(2, player.Id);
-            Assert.Empty(board.Top);
+            var row = Assert.Single(board.Top);
+            Assert.Equal(200, row.Altitude);
+            Assert.False(row.Summited);
+            Assert.True(row.IsYou);
+
+            // Re-saving display name and submitting the right answer after give-up never overrides give-up
+            Assert.Equal(DisplayNameStatus.Ok, (await repo.SetDisplayNameAsync(player.Id, "Hannah")).Status);
+            var afterAnswer = await repo.SubmitAnswerAsync(player.Id, p2, "The shadow");
+            Assert.False(afterAnswer.Solved);
+            Assert.Equal(200, afterAnswer.Altitude);
+
+            var boardAfter = await repo.GetLeaderboardAsync(2, player.Id);
+            Assert.Equal("Hannah", boardAfter.Top[0].DisplayName);
+            Assert.False(boardAfter.Top[0].Summited);
+            Assert.Equal(200, boardAfter.Top[0].Altitude);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task OverallLeaderboardAggregatesElevationAndInProgressHistoryDoesNotSpoilPastAscents()
+    {
+        var (repo, tmp) = CreateRepo();
+        try
+        {
+            var today = new DateOnly(2026, 12, 12);
+            var p1 = (await repo.GetPuzzleByNumberAsync(1, today, allowFuture: false))!;
+            var p2 = (await repo.GetPuzzleByNumberAsync(2, today, allowFuture: false))!;
+
+            var alice = await repo.EnsurePlayerAsync(null);
+            await repo.SetDisplayNameAsync(alice.Id, "Alice");
+            await repo.SubmitAnswerAsync(alice.Id, p1, "Coffee or tea?");
+            await repo.SubmitAnswerAsync(alice.Id, p2, "The shadow");
+
+            var bob = await repo.EnsurePlayerAsync(null);
+            await repo.SetDisplayNameAsync(bob.Id, "Bob");
+            await repo.SubmitAnswerAsync(bob.Id, p1, "wrong one"); // in-progress on past puzzle #1
+            await repo.SubmitAnswerAsync(bob.Id, p2, "wrong two");
+            await repo.SubmitAnswerAsync(bob.Id, p2, "wrong three");
+            await repo.GiveUpAsync(bob.Id, p2); // 100 m effort floor from 2 attempts
+
+            // In-progress past ascent (#1) MUST NOT reveal answer in Bob's history
+            var bobHist = await repo.GetHistoryAsync(bob.Id, today, null, 10);
+            var p1Hist = bobHist.Entries.Single(e => e.Number == 1);
+            Assert.Null(p1Hist.Answer);
+            Assert.Null(p1Hist.Heard);
+
+            // Overall leaderboard ranks Alice (#1, 2000 m, 2 summits) ahead of Bob (#2, 100 m, 0 summits)
+            var overall = await repo.GetOverallLeaderboardAsync(bob.Id);
+            Assert.Equal(2, overall.Top.Count);
+            Assert.Equal("Alice", overall.Top[0].DisplayName);
+            Assert.Equal(2000, overall.Top[0].TotalElevation);
+            Assert.Equal(2, overall.Top[0].Summits);
+            Assert.Equal(2, overall.Top[0].AscentsPlayed);
+
+            Assert.Equal("Bob", overall.Top[1].DisplayName);
+            Assert.Equal(100, overall.Top[1].TotalElevation);
+            Assert.Equal(0, overall.Top[1].Summits);
+            Assert.Equal(1, overall.Top[1].AscentsPlayed);
+            Assert.True(overall.Top[1].IsYou);
+            Assert.Equal(2, overall.Caller?.Rank);
         }
         finally
         {
@@ -572,6 +685,42 @@ public class GameRepoBehaviorTests
             Assert.Equal(PostgresGameRepo.MaxSnapshotGlyphHistory, snap.GlyphHistory.Count);
             Assert.Equal("d", snap.LastSlots![0].Onset);
             Assert.Equal("duh", snap.GlyphHistory[^1][0].SoundHint);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task DuplicateJunkChecksAndGuessesDoNotFarmEffortFloor()
+    {
+        var (repo, tmp) = CreateRepo();
+        try
+        {
+            var glyphSet = LoadRepoGlyphSet();
+            var today = new DateOnly(2026, 12, 12);
+            var p2 = (await repo.GetPuzzleByNumberAsync(2, today, allowFuture: false))!;
+            var player = await repo.EnsurePlayerAsync(null);
+
+            // Submitting the exact same junk glyph input 5 times in <15s counts as 1 distinct attempt => 0 m!
+            var junk = new[] { new SlotInput("p", "i", null), new SlotInput(null, null, null) };
+            for (var i = 0; i < 5; i++)
+            {
+                var r = await repo.SubmitGlyphsAsync(player.Id, p2, junk, glyphSet);
+                Assert.Equal(0, r.Altitude);
+            }
+
+            // Repeating the same wrong answer text 4 times adds only 1 more distinct attempt (total 2 => 100 m, not 150 m)
+            for (var i = 0; i < 4; i++)
+            {
+                var r = await repo.SubmitAnswerAsync(player.Id, p2, "not even close");
+                Assert.Equal(100, r.Altitude);
+            }
+
+            // A 3rd distinct attempt raises the floor to 150 m
+            var third = await repo.SubmitAnswerAsync(player.Id, p2, "something else");
+            Assert.Equal(150, third.Altitude);
         }
         finally
         {
