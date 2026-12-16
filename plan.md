@@ -23,8 +23,9 @@ Each day has one **ascent**: a short audio clip spoken like French whose pronunc
 - **Glyphs (up to 400 m):** Split evenly across slots and parts; credited immediately on match (`×0.8` per submission, floored at `40%` so unlimited decoder checks have bounded impact).
 - **Summit (up to 600 m):** `600 × 0.85^(wrong answers) × hint factors` (Sonogramme `×0.8`, Oscillo `×0.75`; Cadran reveals 1 slot for `0 m`).
 - **Summit credit:** Unclaimed glyph parts are credited at next-submission rate on solve (direct solve with 0 glyph submissions = `1000 m`).
-- Giving up keeps earned glyph metres. Listens are unranked (client-side replay can't be verified).
-- Constants live in one versioned file (`scoring_version` stored per puzzle). Leaderboard ranks by `altitude DESC, solve_ms ASC`.
+- Giving up requires at least one guess or sound check, keeps earned metres in your logbook, and does **not** place on the leaderboard (summits only). Listens are unranked.
+- Constants live in one versioned file (`scoring_version` stored per puzzle and per session). Leaderboard ranks summits by `altitude DESC, solve_ms ASC` (`solve_ms` measured from first interaction in SQL).
+- **Known casual-game limit:** Anonymous cookie identity means a determined cheater could give up in one browser session and replay the answer in another; accepted for a casual daily puzzle without accounts. Streaks count distinct summited puzzle dates (including past archive summits).
 
 ---
 
@@ -64,7 +65,7 @@ Managed via numbered SQL files in `api/migrations/` applied in a transaction at 
 ## 4. API & Auth
 
 - **Anonymous identity:** Signed `gg_player` cookie (`HttpOnly; Secure; SameSite=Lax`, 1-year rolling). Optional 128-bit recovery code (shown once, stored as SHA-256 hash) to link another device. Optional display name (defaults to `Grimpeur #<id>`). No emails, passwords, or stored IPs.
-- **Rate limits (per IP):** 60/min global, 5/min on `/api/player` and `/api/player/restore`, 20/min on `/api/answer`. **Must configure ASP.NET `UseForwardedHeaders()` trusting Caddy's Docker network** so clients aren't all rate-limited under Caddy's IP.
+- **Rate limits (per IP, IPv6 `/64`-bucketed):** 120/min global, 5/min on `/api/player/restore`, 15/min on player write routes (`/api/player`, `/api/player/recovery`, `/api/player/name`), 20/min on `/api/answer`. **Must configure ASP.NET `UseForwardedHeaders()` trusting Caddy's Docker network** so clients aren't all rate-limited under Caddy's IP. Read endpoints never mint player rows.
 
 | Method | Path | Purpose |
 |---|---|---|

@@ -73,23 +73,27 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
         return puzzle;
     }
 
-    public async Task<PlayerProfile> EnsurePlayerAsync(Guid? existingId)
+    public async Task<PlayerProfile?> FindPlayerAsync(Guid playerId)
     {
         await using var conn = await db.OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand(
+            "SELECT display_name, recovery_hash IS NOT NULL FROM players WHERE id = $1;", conn);
+        cmd.Parameters.AddWithValue(playerId);
+        await using var r = await cmd.ExecuteReaderAsync();
+        if (!await r.ReadAsync()) return null;
+        var name = r.IsDBNull(0) ? PlayerAuth.DefaultDisplayName(playerId) : r.GetString(0);
+        return new PlayerProfile(playerId, name, r.GetBoolean(1));
+    }
 
+    public async Task<PlayerProfile> EnsurePlayerAsync(Guid? existingId)
+    {
         if (existingId is { } id)
         {
-            await using var cmd = new NpgsqlCommand(
-                "SELECT display_name, recovery_hash IS NOT NULL FROM players WHERE id = $1;", conn);
-            cmd.Parameters.AddWithValue(id);
-            await using var r = await cmd.ExecuteReaderAsync();
-            if (await r.ReadAsync())
-            {
-                var name = r.IsDBNull(0) ? PlayerAuth.DefaultDisplayName(id) : r.GetString(0);
-                return new PlayerProfile(id, name, r.GetBoolean(1));
-            }
+            var found = await FindPlayerAsync(id);
+            if (found is not null) return found;
         }
 
+        await using var conn = await db.OpenConnectionAsync();
         var newId = Guid.NewGuid();
         await using (var ins = new NpgsqlCommand("INSERT INTO players (id) VALUES ($1);", conn))
         {
@@ -121,22 +125,23 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
         return res is Guid id ? id : null;
     }
 
-    public async Task<(bool Ok, string? Error)> SetDisplayNameAsync(Guid playerId, string displayName)
+    public async Task<DisplayNameResult> SetDisplayNameAsync(Guid playerId, string displayName)
     {
-        if (!PlayerAuth.TryNormalizeDisplayName(displayName, out var clean))
-            return (false, "Display name must be 1-24 printable characters.");
+        var check = PlayerAuth.ValidateDisplayName(displayName);
+        if (check.Status != DisplayNameStatus.Ok || check.Normalized is null)
+            return check;
 
         try
         {
             await using var cmd = db.CreateCommand("UPDATE players SET display_name = $2 WHERE id = $1;");
             cmd.Parameters.AddWithValue(playerId);
-            cmd.Parameters.AddWithValue(clean);
+            cmd.Parameters.AddWithValue(check.Normalized);
             await cmd.ExecuteNonQueryAsync();
-            return (true, null);
+            return check;
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
         {
-            return (false, "That display name is already taken.");
+            return new DisplayNameResult(DisplayNameStatus.Taken, Error: "That display name is already taken.");
         }
     }
 
@@ -278,31 +283,48 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
         );
     }
 
-    public async Task<GiveUpResponse> GiveUpAsync(Guid playerId, PuzzleRecord puzzle)
+    public async Task<GiveUpAttemptResult> GiveUpAsync(Guid playerId, PuzzleRecord puzzle)
     {
         await using var conn = await db.OpenConnectionAsync();
         await using var tx = await conn.BeginTransactionAsync();
 
-        var session = await EnsureSessionAsync(conn, tx, playerId, puzzle.Number, forUpdate: true);
-        if (!session.Summited && !session.GaveUp)
+        var existing = await FindSessionAsync(conn, playerId, puzzle.Number, tx, forUpdate: true);
+        if (existing is null)
         {
+            await tx.RollbackAsync();
+            return new GiveUpAttemptResult(false, null, "Make at least one guess or sound check before giving up.");
+        }
+
+        if (!existing.Summited && !existing.GaveUp)
+        {
+            await using var countCmd = new NpgsqlCommand("""
+                SELECT COUNT(*)::int FROM events
+                WHERE session_id = $1 AND kind IN ('glyphs', 'answer');
+                """, conn, tx);
+            countCmd.Parameters.AddWithValue(existing.Id);
+            var attempts = (int)(await countCmd.ExecuteScalarAsync() ?? 0);
+            if (attempts == 0)
+            {
+                await tx.RollbackAsync();
+                return new GiveUpAttemptResult(false, null, "Make at least one guess or sound check before giving up.");
+            }
+
             await using (var upd = new NpgsqlCommand("""
                 UPDATE sessions
                 SET gave_up = true, ended_at = now()
                 WHERE id = $1;
                 """, conn, tx))
             {
-                upd.Parameters.AddWithValue(session.Id);
+                upd.Parameters.AddWithValue(existing.Id);
                 await upd.ExecuteNonQueryAsync();
             }
 
-            await InsertEventAsync(conn, tx, session.Id, "give_up", "{}", session.Altitude);
-            if (session.Altitude > 0)
-                await UpsertScoreAsync(conn, tx, session.Id, puzzle.Number, playerId, session.Altitude, solveMs: null);
+            // Gave-up sessions keep their altitude in logbook/history but do not place on the summit leaderboard.
+            await InsertEventAsync(conn, tx, existing.Id, "give_up", "{}", existing.Altitude);
         }
 
         await tx.CommitAsync();
-        return new GiveUpResponse(session.Altitude, puzzle.Heard, puzzle.Answer);
+        return new GiveUpAttemptResult(true, new GiveUpResponse(existing.Altitude, puzzle.Heard, puzzle.Answer), null);
     }
 
     public async Task<LeaderboardResponse> GetLeaderboardAsync(int puzzleNumber, Guid? viewerId)
@@ -654,13 +676,19 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
         return slots;
     }
 
-    private static async Task<SessionRow?> FindSessionAsync(NpgsqlConnection conn, Guid playerId, int puzzleNumber)
+    private static async Task<SessionRow?> FindSessionAsync(
+        NpgsqlConnection conn,
+        Guid playerId,
+        int puzzleNumber,
+        NpgsqlTransaction? tx = null,
+        bool forUpdate = false)
     {
-        await using var cmd = new NpgsqlCommand("""
+        var suffix = forUpdate ? " FOR UPDATE" : "";
+        await using var cmd = new NpgsqlCommand($"""
             SELECT id, started_at, summited, gave_up, altitude
             FROM sessions
-            WHERE player_id = $1 AND puzzle_number = $2;
-            """, conn);
+            WHERE player_id = $1 AND puzzle_number = $2{suffix};
+            """, conn, tx);
         cmd.Parameters.AddWithValue(playerId);
         cmd.Parameters.AddWithValue(puzzleNumber);
         await using var r = await cmd.ExecuteReaderAsync();

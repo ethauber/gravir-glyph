@@ -1,3 +1,4 @@
+using System.Net;
 using GravirGlyph.Api.Db;
 using GravirGlyph.Api.Glyphs;
 using GravirGlyph.Api.Players;
@@ -194,6 +195,18 @@ public class DateWindowTests
         Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate(null, utcNow));
         Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate("not-a-date", utcNow));
     }
+
+    [Fact]
+    public void RevealCutoffNeverExceedsServerUtcToday()
+    {
+        // At 12:00 UTC on 2026-12-12, UTC+14 is already 2026-12-13, so ResolveClientDate allows 2026-12-13...
+        var utcNoon = new DateTime(2026, 12, 12, 12, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.ResolveClientDate("2026-12-13", utcNoon));
+        // ...but ResolveRevealCutoff clamps to server UTC today (2026-12-12) so today's answer cannot leak!
+        Assert.Equal(new DateOnly(2026, 12, 12), DateWindow.ResolveRevealCutoff("2026-12-13", utcNoon));
+        // And FreezeCutoffDate uses UTC+14 so already-live puzzles are frozen
+        Assert.Equal(new DateOnly(2026, 12, 13), DateWindow.FreezeCutoffDate(utcNoon));
+    }
 }
 
 public class AltitudeCalculatorTests
@@ -272,12 +285,35 @@ public class PlayerAuthTests
     }
 
     [Fact]
-    public void ValidatesDisplayNames()
+    public void ValidatesDisplayNamesAndHardensUnicodeAndPrefix()
     {
-        Assert.True(PlayerAuth.TryNormalizeDisplayName("  Alpiniste 42 ", out var clean));
-        Assert.Equal("Alpiniste 42", clean);
-        Assert.False(PlayerAuth.TryNormalizeDisplayName("   ", out _));
-        Assert.False(PlayerAuth.TryNormalizeDisplayName(new string('a', 25), out _));
+        var ok = PlayerAuth.ValidateDisplayName("  Alpiniste   42 ");
+        Assert.Equal(DisplayNameStatus.Ok, ok.Status);
+        Assert.Equal("Alpiniste 42", ok.Normalized);
+
+        // NFKC normalizes fullwidth ASCII
+        var nfkc = PlayerAuth.ValidateDisplayName("Ａｌｐｉｎｅ");
+        Assert.Equal(DisplayNameStatus.Ok, nfkc.Status);
+        Assert.Equal("Alpine", nfkc.Normalized);
+
+        // Rejects empty, too-long, zero-width/bidi format chars, non-ASCII space, reserved prefix
+        Assert.Equal(DisplayNameStatus.Invalid, PlayerAuth.ValidateDisplayName("   ").Status);
+        Assert.Equal(DisplayNameStatus.Invalid, PlayerAuth.ValidateDisplayName(new string('a', 25)).Status);
+        Assert.Equal(DisplayNameStatus.Invalid, PlayerAuth.ValidateDisplayName("Bob\u200B").Status);
+        Assert.Equal(DisplayNameStatus.Invalid, PlayerAuth.ValidateDisplayName("Bob\u202E").Status);
+        Assert.Equal(DisplayNameStatus.Invalid, PlayerAuth.ValidateDisplayName("Bob\u00A0Smith").Status);
+        Assert.Equal(DisplayNameStatus.Reserved, PlayerAuth.ValidateDisplayName("Grimpeur #AB12").Status);
+        Assert.Equal(DisplayNameStatus.Reserved, PlayerAuth.ValidateDisplayName("grimpeur #9999").Status);
+    }
+
+    [Fact]
+    public void BucketsIpv6AddressesToSlash64Prefix()
+    {
+        var a = PlayerAuth.RateLimitPartitionKey(IPAddress.Parse("2001:db8:abcd:12::1"));
+        var b = PlayerAuth.RateLimitPartitionKey(IPAddress.Parse("2001:db8:abcd:12:ffff::99"));
+        Assert.Equal(a, b);
+        Assert.Equal("2001:db8:abcd:12::/64", a);
+        Assert.Equal("203.0.113.7", PlayerAuth.RateLimitPartitionKey(IPAddress.Parse("203.0.113.7")));
     }
 }
 
@@ -345,18 +381,17 @@ public class GameRepoBehaviorTests
 
             // Player plays yesterday + today, sets name, issues recovery code, restores
             var player = await repo.EnsurePlayerAsync(null);
-            var (nameOk, _) = await repo.SetDisplayNameAsync(player.Id, "Alpiniste");
-            Assert.True(nameOk);
+            var nameRes = await repo.SetDisplayNameAsync(player.Id, "Alpiniste");
+            Assert.Equal(DisplayNameStatus.Ok, nameRes.Status);
 
             var code = await repo.IssueRecoveryCodeAsync(player.Id);
             var restored = await repo.RestorePlayerByRecoveryCodeAsync(code);
             Assert.Equal(player.Id, restored);
 
-            // Duplicate display name rejected case-insensitively
+            // Duplicate display name rejected case-insensitively with typed status
             var other = await repo.EnsurePlayerAsync(null);
-            var (dupOk, dupErr) = await repo.SetDisplayNameAsync(other.Id, "alpiniste");
-            Assert.False(dupOk);
-            Assert.Contains("taken", dupErr, StringComparison.OrdinalIgnoreCase);
+            var dupRes = await repo.SetDisplayNameAsync(other.Id, "alpiniste");
+            Assert.Equal(DisplayNameStatus.Taken, dupRes.Status);
 
             // Solve both days -> 2-day streak, 2000m total, on leaderboard
             var ans1 = await repo.SubmitAnswerAsync(player.Id, p1!, "Coffee or tea?");
@@ -405,17 +440,27 @@ public class GameRepoBehaviorTests
             var p2 = (await repo.GetPuzzleByNumberAsync(2, today, allowFuture: false))!;
             var player = await repo.EnsurePlayerAsync(null);
 
+            // Give-up with zero attempts is rejected server-side
+            var rejected = await repo.GiveUpAsync(player.Id, p2);
+            Assert.False(rejected.Allowed);
+            Assert.Null(rejected.Response);
+
             var g = await repo.SubmitGlyphsAsync(player.Id, p2, [new SlotInput("d", "ə", null), new SlotInput(null, "i", null)], glyphSet);
             Assert.Equal(200, g.Altitude);
 
             var gaveUp = await repo.GiveUpAsync(player.Id, p2);
-            Assert.Equal(200, gaveUp.Altitude);
-            Assert.Equal("The shadow", gaveUp.Answer);
+            Assert.True(gaveUp.Allowed);
+            Assert.Equal(200, gaveUp.Response!.Altitude);
+            Assert.Equal("The shadow", gaveUp.Response.Answer);
 
             var snap = await repo.GetSessionSnapshotAsync(player.Id, p2);
             Assert.True(snap.GaveUp);
             Assert.False(snap.Summited);
             Assert.Equal(200, snap.Altitude);
+
+            // Gave-up sessions do not place on the summit leaderboard
+            var board = await repo.GetLeaderboardAsync(2, player.Id);
+            Assert.Empty(board.Top);
         }
         finally
         {

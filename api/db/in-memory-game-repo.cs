@@ -32,6 +32,16 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
     public Task<PuzzleRecord?> GetPuzzleByNumberAsync(int number, DateOnly day, bool allowFuture) =>
         Task.FromResult(store.GetByNumber(number, day, allowFuture));
 
+    public Task<PlayerProfile?> FindPlayerAsync(Guid playerId)
+    {
+        if (!_players.TryGetValue(playerId, out var existing))
+            return Task.FromResult<PlayerProfile?>(null);
+        return Task.FromResult<PlayerProfile?>(new PlayerProfile(
+            playerId,
+            existing.DisplayName ?? PlayerAuth.DefaultDisplayName(playerId),
+            existing.RecoveryHash is not null));
+    }
+
     public Task<PlayerProfile> EnsurePlayerAsync(Guid? existingId)
     {
         if (existingId is { } id && _players.TryGetValue(id, out var existing))
@@ -58,21 +68,22 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
         return Task.FromResult(match?.Id);
     }
 
-    public Task<(bool Ok, string? Error)> SetDisplayNameAsync(Guid playerId, string displayName)
+    public Task<DisplayNameResult> SetDisplayNameAsync(Guid playerId, string displayName)
     {
-        if (!PlayerAuth.TryNormalizeDisplayName(displayName, out var clean))
-            return Task.FromResult<(bool, string?)>((false, "Display name must be 1-24 printable characters."));
+        var check = PlayerAuth.ValidateDisplayName(displayName);
+        if (check.Status != DisplayNameStatus.Ok || check.Normalized is null)
+            return Task.FromResult(check);
 
         var taken = _players.Values.Any(p =>
             p.Id != playerId &&
             p.DisplayName is not null &&
-            string.Equals(p.DisplayName, clean, StringComparison.OrdinalIgnoreCase));
+            string.Equals(p.DisplayName, check.Normalized, StringComparison.OrdinalIgnoreCase));
         if (taken)
-            return Task.FromResult<(bool, string?)>((false, "That display name is already taken."));
+            return Task.FromResult(new DisplayNameResult(DisplayNameStatus.Taken, Error: "That display name is already taken."));
 
         var player = _players.GetOrAdd(playerId, id => new PlayerState(id));
-        player.DisplayName = clean;
-        return Task.FromResult<(bool, string?)>((true, null));
+        player.DisplayName = check.Normalized;
+        return Task.FromResult(check);
     }
 
     public Task<SessionSnapshot> GetSessionSnapshotAsync(Guid playerId, PuzzleRecord puzzle)
@@ -168,20 +179,27 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
         }
     }
 
-    public Task<GiveUpResponse> GiveUpAsync(Guid playerId, PuzzleRecord puzzle)
+    public Task<GiveUpAttemptResult> GiveUpAsync(Guid playerId, PuzzleRecord puzzle)
     {
-        var s = _sessions.GetOrAdd((playerId, puzzle.Number), _ => new SessionState(puzzle.PublishDate));
+        if (!_sessions.TryGetValue((playerId, puzzle.Number), out var s))
+            return Task.FromResult(new GiveUpAttemptResult(false, null, "Make at least one guess or sound check before giving up."));
+
         lock (s)
         {
-            if (!s.Summited) s.GaveUp = true;
-            return Task.FromResult(new GiveUpResponse(s.Altitude, puzzle.Heard, puzzle.Answer));
+            if (!s.Summited && !s.GaveUp)
+            {
+                if (s.TotalGlyphChecks == 0 && s.AnswerEvals.Count == 0)
+                    return Task.FromResult(new GiveUpAttemptResult(false, null, "Make at least one guess or sound check before giving up."));
+                s.GaveUp = true;
+            }
+            return Task.FromResult(new GiveUpAttemptResult(true, new GiveUpResponse(s.Altitude, puzzle.Heard, puzzle.Answer), null));
         }
     }
 
     public Task<LeaderboardResponse> GetLeaderboardAsync(int puzzleNumber, Guid? viewerId)
     {
         var rows = _sessions
-            .Where(kv => kv.Key.PuzzleNumber == puzzleNumber && (kv.Value.Summited || (kv.Value.GaveUp && kv.Value.Altitude > 0)))
+            .Where(kv => kv.Key.PuzzleNumber == puzzleNumber && kv.Value.Summited)
             .Select(kv =>
             {
                 var pid = kv.Key.PlayerId;

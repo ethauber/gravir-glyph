@@ -1,12 +1,26 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 
 namespace GravirGlyph.Api.Players;
 
+public enum DisplayNameStatus
+{
+    Ok,
+    Invalid,
+    Reserved,
+    Taken
+}
+
+public sealed record DisplayNameResult(DisplayNameStatus Status, string? Normalized = null, string? Error = null);
+
 public static class PlayerAuth
 {
     public const string CookieName = "gg_player";
     private const string CrockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    private const string ReservedPrefix = "grimpeur #";
 
     public static string SignCookieValue(Guid playerId, string sessionKey)
     {
@@ -59,6 +73,7 @@ public static class PlayerAuth
             {
                 bitsLeft -= 5;
                 chars[outIdx++] = CrockfordAlphabet[(bitBuffer >> bitsLeft) & 31];
+                bitBuffer &= (1 << bitsLeft) - 1;
             }
         }
         if (bitsLeft > 0)
@@ -94,11 +109,86 @@ public static class PlayerAuth
     public static string DefaultDisplayName(Guid playerId) =>
         $"Grimpeur #{playerId.ToString("N")[..4].ToUpperInvariant()}";
 
-    public static bool TryNormalizeDisplayName(string? raw, out string normalized)
+    public static DisplayNameResult ValidateDisplayName(string? raw)
     {
-        normalized = (raw ?? string.Empty).Trim();
-        if (normalized.Length is < 1 or > 24) return false;
-        return normalized.All(c => !char.IsControl(c));
+        if (string.IsNullOrWhiteSpace(raw))
+            return new DisplayNameResult(DisplayNameStatus.Invalid, Error: "Display name must be 1-24 characters.");
+
+        // Reject control, format (zero-width/bidi), and non-ASCII space characters before NFKC folds them.
+        foreach (var rawRune in raw.EnumerateRunes())
+        {
+            var rawCat = Rune.GetUnicodeCategory(rawRune);
+            if (rawCat is UnicodeCategory.Control
+                or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator
+                or UnicodeCategory.ParagraphSeparator
+                or UnicodeCategory.PrivateUse
+                or UnicodeCategory.OtherNotAssigned)
+            {
+                return new DisplayNameResult(DisplayNameStatus.Invalid, Error: "Display name contains disallowed characters.");
+            }
+            if (rawCat == UnicodeCategory.SpaceSeparator && rawRune.Value != ' ')
+                return new DisplayNameResult(DisplayNameStatus.Invalid, Error: "Display name may only use standard spaces.");
+        }
+
+        var nfkc = raw.Normalize(NormalizationForm.FormKC);
+        var sb = new StringBuilder(nfkc.Length);
+        var prevSpace = true;
+
+        foreach (var rune in nfkc.EnumerateRunes())
+        {
+            var cat = Rune.GetUnicodeCategory(rune);
+            if (cat is UnicodeCategory.Control
+                or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator
+                or UnicodeCategory.ParagraphSeparator
+                or UnicodeCategory.PrivateUse
+                or UnicodeCategory.OtherNotAssigned)
+            {
+                return new DisplayNameResult(DisplayNameStatus.Invalid, Error: "Display name contains disallowed characters.");
+            }
+
+            if (cat == UnicodeCategory.SpaceSeparator)
+            {
+                if (rune.Value != ' ')
+                    return new DisplayNameResult(DisplayNameStatus.Invalid, Error: "Display name may only use standard spaces.");
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+                continue;
+            }
+
+            sb.Append(rune.ToString());
+            prevSpace = false;
+        }
+
+        var clean = sb.ToString().Trim();
+        var graphemeCount = new StringInfo(clean).LengthInTextElements;
+        if (graphemeCount is < 1 or > 24)
+            return new DisplayNameResult(DisplayNameStatus.Invalid, Error: "Display name must be 1-24 characters.");
+
+        if (clean.StartsWith(ReservedPrefix, StringComparison.OrdinalIgnoreCase))
+            return new DisplayNameResult(DisplayNameStatus.Reserved, Error: "Names starting with 'Grimpeur #' are reserved.");
+
+        return new DisplayNameResult(DisplayNameStatus.Ok, clean);
+    }
+
+    /// <summary>
+    /// Buckets IPv6 addresses to their /64 network prefix so a single IPv6 allocation cannot bypass per-IP rate limits.
+    /// </summary>
+    public static string RateLimitPartitionKey(IPAddress? ip)
+    {
+        if (ip is null) return "unknown";
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            var bytes = ip.GetAddressBytes();
+            for (var i = 8; i < 16; i++) bytes[i] = 0;
+            return $"{new IPAddress(bytes)}/64";
+        }
+        return ip.ToString();
     }
 
     private static string ComputeHmac(string payload, string key)

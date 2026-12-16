@@ -130,17 +130,27 @@ builder.Services.AddRateLimiter(o =>
             ClientIp(ctx),
             _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = 60,
+                PermitLimit = 120,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));
 
-    o.AddPolicy("player", ctx =>
+    o.AddPolicy("restore", ctx =>
         RateLimitPartition.GetFixedWindowLimiter(
             ClientIp(ctx),
             _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    o.AddPolicy("player-write", ctx =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            ClientIp(ctx),
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 15,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));
@@ -178,10 +188,12 @@ if (app.Environment.IsDevelopment() && Directory.Exists(audioDir))
 }
 
 static DateOnly ResolveDay(string? date) => DateWindow.ResolveClientDate(date, DateTime.UtcNow);
-static string ClientIp(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+static DateOnly ResolveRevealCutoff(string? date) => DateWindow.ResolveRevealCutoff(date, DateTime.UtcNow);
+static string ClientIp(HttpContext ctx) => PlayerAuth.RateLimitPartitionKey(ctx.Connection.RemoteIpAddress);
 
-var allowFuturePuzzles = !string.Equals(
-    builder.Configuration["STRICT_DAILY_ONLY"],
+// Strict by default: future puzzles are hidden unless explicitly opted in (e.g. local dev).
+var allowFuturePuzzles = string.Equals(
+    builder.Configuration["ALLOW_FUTURE_PUZZLES"],
     "true",
     StringComparison.OrdinalIgnoreCase);
 
@@ -242,49 +254,50 @@ app.MapPost("/api/player", async (HttpContext ctx, IGameRepo gameRepo) =>
 {
     var profile = await EnsurePlayerCookieAsync(ctx, gameRepo);
     return TypedResults.Ok(profile);
-}).RequireRateLimiting("player").WithName("EnsurePlayer");
+}).RequireRateLimiting("player-write").WithName("EnsurePlayer");
 
 app.MapPost("/api/player/recovery", async (HttpContext ctx, IGameRepo gameRepo) =>
 {
     var profile = await EnsurePlayerCookieAsync(ctx, gameRepo);
     var code = await gameRepo.IssueRecoveryCodeAsync(profile.Id);
     return TypedResults.Ok(new RecoveryCodeResponse(code));
-}).WithName("IssueRecoveryCode");
+}).RequireRateLimiting("player-write").WithName("IssueRecoveryCode");
 
-app.MapPost("/api/player/restore", async Task<Results<Ok<PlayerProfile>, BadRequest<string>, NotFound<string>>> (
+app.MapPost("/api/player/restore", async Task<Results<Ok<PlayerProfile>, ProblemHttpResult>> (
     RestoreRequest req,
     HttpContext ctx,
     IGameRepo gameRepo) =>
 {
     if (string.IsNullOrWhiteSpace(req.Code))
-        return TypedResults.BadRequest("Recovery code is required.");
+        return TypedResults.Problem("Recovery code is required.", statusCode: StatusCodes.Status400BadRequest);
 
     var restoredId = await gameRepo.RestorePlayerByRecoveryCodeAsync(req.Code);
     if (restoredId is null)
-        return TypedResults.NotFound("Invalid recovery code.");
+        return TypedResults.Problem("Invalid recovery code.", statusCode: StatusCodes.Status404NotFound);
 
     var profile = await gameRepo.EnsurePlayerAsync(restoredId.Value);
     SetPlayerCookie(ctx, profile.Id);
     return TypedResults.Ok(profile);
-}).RequireRateLimiting("player").WithName("RestorePlayer");
+}).RequireRateLimiting("restore").WithName("RestorePlayer");
 
-app.MapPut("/api/player/name", async Task<Results<Ok<PlayerProfile>, BadRequest<string>, Conflict<string>>> (
+app.MapPut("/api/player/name", async Task<Results<Ok<PlayerProfile>, ProblemHttpResult>> (
     DisplayNameRequest req,
     HttpContext ctx,
     IGameRepo gameRepo) =>
 {
     var profile = await EnsurePlayerCookieAsync(ctx, gameRepo);
-    var (ok, error) = await gameRepo.SetDisplayNameAsync(profile.Id, req.DisplayName ?? string.Empty);
-    if (!ok)
+    var result = await gameRepo.SetDisplayNameAsync(profile.Id, req.DisplayName ?? string.Empty);
+    if (result.Status != DisplayNameStatus.Ok)
     {
-        return error?.Contains("taken", StringComparison.OrdinalIgnoreCase) == true
-            ? TypedResults.Conflict(error)
-            : TypedResults.BadRequest(error ?? "Invalid display name.");
+        var code = result.Status == DisplayNameStatus.Taken
+            ? StatusCodes.Status409Conflict
+            : StatusCodes.Status400BadRequest;
+        return TypedResults.Problem(result.Error ?? "Invalid display name.", statusCode: code);
     }
 
     var updated = await gameRepo.EnsurePlayerAsync(profile.Id);
     return TypedResults.Ok(updated);
-}).WithName("SetDisplayName");
+}).RequireRateLimiting("player-write").WithName("SetDisplayName");
 
 // --- Puzzles & Gameplay ---
 
@@ -405,17 +418,25 @@ app.MapPost("/api/answer", async Task<Results<Ok<AnswerResponse>, BadRequest<str
     return TypedResults.Ok(await gameRepo.SubmitAnswerAsync(player.Id, puzzle, req.Text));
 }).RequireRateLimiting("answer").WithName("SubmitAnswer");
 
-app.MapPost("/api/puzzles/{number:int}/give-up", async Task<Results<Ok<GiveUpResponse>, NotFound>> (
+app.MapPost("/api/puzzles/{number:int}/give-up", async Task<Results<Ok<GiveUpResponse>, ProblemHttpResult>> (
     int number,
     string? date,
     HttpContext ctx,
     IGameRepo gameRepo) =>
 {
     var puzzle = await gameRepo.GetPuzzleByNumberAsync(number, ResolveDay(date), allowFuturePuzzles);
-    if (puzzle is null) return TypedResults.NotFound();
+    if (puzzle is null)
+        return TypedResults.Problem("Puzzle not found.", statusCode: StatusCodes.Status404NotFound);
 
-    var player = await EnsurePlayerCookieAsync(ctx, gameRepo);
-    return TypedResults.Ok(await gameRepo.GiveUpAsync(player.Id, puzzle));
+    var playerId = TryGetPlayerId(ctx);
+    if (playerId is null)
+        return TypedResults.Problem("Make at least one guess or sound check before giving up.", statusCode: StatusCodes.Status400BadRequest);
+
+    var attempt = await gameRepo.GiveUpAsync(playerId.Value, puzzle);
+    if (!attempt.Allowed || attempt.Response is null)
+        return TypedResults.Problem(attempt.Error ?? "Cannot give up yet.", statusCode: StatusCodes.Status400BadRequest);
+
+    return TypedResults.Ok(attempt.Response);
 }).WithName("GiveUpByNumber");
 
 app.MapPost("/api/give-up", async Task<Results<Ok<GiveUpResponse>, ProblemHttpResult>> (
@@ -427,8 +448,15 @@ app.MapPost("/api/give-up", async Task<Results<Ok<GiveUpResponse>, ProblemHttpRe
     if (puzzle is null)
         return TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable);
 
-    var player = await EnsurePlayerCookieAsync(ctx, gameRepo);
-    return TypedResults.Ok(await gameRepo.GiveUpAsync(player.Id, puzzle));
+    var playerId = TryGetPlayerId(ctx);
+    if (playerId is null)
+        return TypedResults.Problem("Make at least one guess or sound check before giving up.", statusCode: StatusCodes.Status400BadRequest);
+
+    var attempt = await gameRepo.GiveUpAsync(playerId.Value, puzzle);
+    if (!attempt.Allowed || attempt.Response is null)
+        return TypedResults.Problem(attempt.Error ?? "Cannot give up yet.", statusCode: StatusCodes.Status400BadRequest);
+
+    return TypedResults.Ok(attempt.Response);
 }).WithName("GiveUp");
 
 // --- Leaderboard, Logbook & Archive ---
@@ -457,16 +485,24 @@ app.MapGet("/api/puzzles/{number:int}/leaderboard", async Task<Results<Ok<Leader
     return TypedResults.Ok(await gameRepo.GetLeaderboardAsync(puzzle.Number, TryGetPlayerId(ctx)));
 }).WithName("GetLeaderboardByNumber");
 
+// Read endpoints never mint new player rows: cookieless visitors receive an empty anonymous summary.
 app.MapGet("/api/me", async (string? date, HttpContext ctx, IGameRepo gameRepo) =>
 {
-    var player = await EnsurePlayerCookieAsync(ctx, gameRepo);
-    return TypedResults.Ok(await gameRepo.GetMeProfileAsync(player.Id, ResolveDay(date)));
+    var playerId = TryGetPlayerId(ctx);
+    if (playerId is null || await gameRepo.FindPlayerAsync(playerId.Value) is null)
+        return TypedResults.Ok(new MeProfileResponse("Anonymous climber", false, 0, 0, 0, 0));
+
+    return TypedResults.Ok(await gameRepo.GetMeProfileAsync(playerId.Value, ResolveDay(date)));
 }).WithName("GetMe");
 
 app.MapGet("/api/me/history", async (string? date, int? before, int? limit, HttpContext ctx, IGameRepo gameRepo) =>
 {
-    var player = await EnsurePlayerCookieAsync(ctx, gameRepo);
-    return TypedResults.Ok(await gameRepo.GetHistoryAsync(player.Id, ResolveDay(date), before, limit ?? 30));
+    var playerId = TryGetPlayerId(ctx);
+    if (playerId is null || await gameRepo.FindPlayerAsync(playerId.Value) is null)
+        return TypedResults.Ok(new HistoryResponse([], null));
+
+    // Reveal cutoff never exceeds server UTC today so +14h client dates cannot unlock today's answer.
+    return TypedResults.Ok(await gameRepo.GetHistoryAsync(playerId.Value, ResolveRevealCutoff(date), before, limit ?? 30));
 }).WithName("GetMyHistory");
 
 app.MapGet("/api/archive/{number:int}", async Task<Results<Ok<ArchiveRevealResponse>, NotFound>> (
@@ -475,7 +511,7 @@ app.MapGet("/api/archive/{number:int}", async Task<Results<Ok<ArchiveRevealRespo
     HttpContext ctx,
     IGameRepo gameRepo) =>
 {
-    var reveal = await gameRepo.GetArchiveRevealAsync(number, ResolveDay(date), TryGetPlayerId(ctx));
+    var reveal = await gameRepo.GetArchiveRevealAsync(number, ResolveRevealCutoff(date), TryGetPlayerId(ctx));
     return reveal is null ? TypedResults.NotFound() : TypedResults.Ok(reveal);
 }).WithName("GetArchiveReveal");
 

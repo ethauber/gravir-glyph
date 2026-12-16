@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: gravir_glyph
       POSTGRES_USER: gravir_glyph
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devpassword}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -21,8 +21,9 @@ services:
       dockerfile: api/dockerfile
     restart: unless-stopped
     environment:
-      ConnectionStrings__Db: "Host=db;Database=gravir_glyph;Username=gravir_glyph;Password=${POSTGRES_PASSWORD:-devpassword}"
-      SessionKey: ${SESSION_KEY:-devsessionkey}
+      ConnectionStrings__Db: "Host=db;Database=gravir_glyph;Username=gravir_glyph;Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}"
+      SessionKey: ${SESSION_KEY:?SESSION_KEY must be set}
+      ALLOW_FUTURE_PUZZLES: ${ALLOW_FUTURE_PUZZLES:-false}
       PUZZLES_PATH: /srv/content/puzzles.json
       AUDIO_DIR: /srv/audio
     volumes:
