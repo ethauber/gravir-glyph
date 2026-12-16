@@ -238,10 +238,10 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
     public Task<HistoryResponse> GetHistoryAsync(Guid playerId, DateOnly today, int? beforeNumber, int limit)
     {
         var capped = Math.Clamp(limit, 1, 50);
-        var entries = _sessions
+        var rows = _sessions
             .Where(kv => kv.Key.PlayerId == playerId && (beforeNumber is null || kv.Key.PuzzleNumber < beforeNumber))
             .OrderByDescending(kv => kv.Key.PuzzleNumber)
-            .Take(capped)
+            .Take(capped + 1)
             .Select(kv =>
             {
                 var p = store.GetByNumber(kv.Key.PuzzleNumber, today, allowFuture: true);
@@ -262,8 +262,10 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
             })
             .ToList();
 
-        int? nextBefore = entries.Count == capped ? entries[^1].Number : null;
-        return Task.FromResult(new HistoryResponse(entries, nextBefore));
+        var hasMore = rows.Count > capped;
+        var page = hasMore ? rows.Take(capped).ToList() : rows;
+        int? nextBefore = hasMore ? page[^1].Number : null;
+        return Task.FromResult(new HistoryResponse(page, nextBefore));
     }
 
     public Task<ArchiveRevealResponse?> GetArchiveRevealAsync(int puzzleNumber, DateOnly today, Guid? viewerId)

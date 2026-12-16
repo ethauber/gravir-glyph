@@ -483,4 +483,60 @@ public class GameRepoBehaviorTests
         Assert.Equal(2, cur);
         Assert.Equal(3, best);
     }
+
+    [Fact]
+    public async Task HistoryPaginationDoesNotReturnTrailingEmptyPage()
+    {
+        var (repo, tmp) = CreateRepo();
+        try
+        {
+            var today = new DateOnly(2026, 12, 12);
+            var p1 = (await repo.GetPuzzleByNumberAsync(1, today, allowFuture: false))!;
+            var p2 = (await repo.GetPuzzleByNumberAsync(2, today, allowFuture: false))!;
+            var player = await repo.EnsurePlayerAsync(null);
+
+            await repo.SubmitAnswerAsync(player.Id, p1, "Coffee or tea?");
+            await repo.SubmitAnswerAsync(player.Id, p2, "The shadow");
+
+            // Exact page size (2 of 2) -> nextBefore must be null
+            var fullPage = await repo.GetHistoryAsync(player.Id, today, null, limit: 2);
+            Assert.Equal(2, fullPage.Entries.Count);
+            Assert.Null(fullPage.NextBefore);
+
+            // Smaller page size (1 of 2) -> nextBefore points to puzzle 2
+            var firstPage = await repo.GetHistoryAsync(player.Id, today, null, limit: 1);
+            Assert.Single(firstPage.Entries);
+            Assert.Equal(2, firstPage.NextBefore);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void ImporterFailsWhenAudioDirIsRequiredAndMissing()
+    {
+        var set = LoadRepoGlyphSet();
+        var manifest = PuzzleImporter.ParseManifest("""
+            {
+              "glyphSetVersion": 1,
+              "scoringVersion": 1,
+              "puzzles": [
+                {
+                  "number": 1,
+                  "publishDate": "2026-12-12",
+                  "heard": "Test",
+                  "answer": "Test",
+                  "accepted": ["test"],
+                  "clipId": "nonexistent_clip",
+                  "slots": [{ "onset": "t", "nucleus": "e", "rhythm": "short", "contour": 0.5 }]
+                }
+              ]
+            }
+            """);
+
+        Assert.Throws<DirectoryNotFoundException>(() =>
+            PuzzleImporter.ValidateManifest(manifest, set, "/tmp/definitely-missing-gravir-audio-dir", requireAudioDir: true));
+    }
 }

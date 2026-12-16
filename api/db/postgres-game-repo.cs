@@ -3,12 +3,17 @@ using GravirGlyph.Api.Glyphs;
 using GravirGlyph.Api.Players;
 using GravirGlyph.Api.Puzzles;
 using GravirGlyph.Api.Scoring;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 
 namespace GravirGlyph.Api.Db;
 
-public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
+public sealed class PostgresGameRepo(
+    NpgsqlDataSource db,
+    IMemoryCache cache,
+    ILogger<PostgresGameRepo> logger) : IGameRepo
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
 
@@ -59,6 +64,10 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
             if (allNums.Count == 0) return null;
             var idx = ((day.DayNumber % allNums.Count) + allNums.Count) % allNums.Count;
             puzzleNum = allNums[idx];
+            logger.LogWarning(
+                "No puzzle scheduled for {Date}; falling back cyclically to puzzle #{PuzzleNumber}.",
+                day.ToString("yyyy-MM-dd"),
+                puzzleNum.Value);
         }
 
         return await LoadPuzzleAsync(conn, puzzleNum.Value);
@@ -171,7 +180,12 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
         await using var tx = await conn.BeginTransactionAsync();
 
         var session = await EnsureSessionAsync(conn, tx, playerId, puzzle.Number);
-        await InsertEventAsync(conn, tx, session.Id, "listen", "{}", session.Altitude);
+        await using (var upd = new NpgsqlCommand(
+            "UPDATE sessions SET listens = listens + 1 WHERE id = $1;", conn, tx))
+        {
+            upd.Parameters.AddWithValue(session.Id);
+            await upd.ExecuteNonQueryAsync();
+        }
         await tx.CommitAsync();
     }
 
@@ -192,12 +206,11 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
         await using var tx = await conn.BeginTransactionAsync();
 
         var session = await EnsureSessionAsync(conn, tx, playerId, puzzle.Number, forUpdate: true);
-        var payloadJson = JsonSerializer.Serialize(new StoredGlyphPayload(feedback), JsonOpts);
+        var payloadJson = JsonSerializer.Serialize(new StoredGlyphPayload(slots, feedback), JsonOpts);
 
         int newAltitude;
         if (session.Summited || session.GaveUp)
         {
-            // Practice check after summit/give-up: keep altitude frozen
             newAltitude = session.Altitude;
         }
         else
@@ -249,19 +262,18 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
 
         if (eval.Solved)
         {
-            var solveMs = (int)Math.Clamp((DateTimeOffset.UtcNow - session.StartedAt).TotalMilliseconds, 0, int.MaxValue);
-            await using (var upd = new NpgsqlCommand("""
+            // Compute solve_ms purely in Postgres using DB clock so app/DB clock skew cannot happen.
+            await using var upd = new NpgsqlCommand("""
                 UPDATE sessions
-                SET altitude = $2, summited = true, ended_at = now()
+                SET altitude = $2,
+                    summited = true,
+                    ended_at = now(),
+                    solve_ms = GREATEST(0, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint)::int
                 WHERE id = $1;
-                """, conn, tx))
-            {
-                upd.Parameters.AddWithValue(session.Id);
-                upd.Parameters.AddWithValue(newAltitude);
-                await upd.ExecuteNonQueryAsync();
-            }
-
-            await UpsertScoreAsync(conn, tx, session.Id, puzzle.Number, playerId, newAltitude, solveMs);
+                """, conn, tx);
+            upd.Parameters.AddWithValue(session.Id);
+            upd.Parameters.AddWithValue(newAltitude);
+            await upd.ExecuteNonQueryAsync();
         }
         else
         {
@@ -319,7 +331,6 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
                 await upd.ExecuteNonQueryAsync();
             }
 
-            // Gave-up sessions keep their altitude in logbook/history but do not place on the summit leaderboard.
             await InsertEventAsync(conn, tx, existing.Id, "give_up", "{}", existing.Altitude);
         }
 
@@ -339,9 +350,9 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
                 p.display_name,
                 s.altitude,
                 s.solve_ms
-            FROM scores s
+            FROM sessions s
             JOIN players p ON p.id = s.player_id
-            WHERE s.puzzle_number = $1
+            WHERE s.puzzle_number = $1 AND s.summited = true
             ORDER BY s.altitude DESC, s.solve_ms ASC NULLS LAST
             LIMIT 20;
             """, conn))
@@ -376,9 +387,9 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
                             p.display_name,
                             s.altitude,
                             s.solve_ms
-                        FROM scores s
+                        FROM sessions s
                         JOIN players p ON p.id = s.player_id
-                        WHERE s.puzzle_number = $1
+                        WHERE s.puzzle_number = $1 AND s.summited = true
                     )
                     SELECT rnk, player_id, display_name, altitude, solve_ms
                     FROM ranked
@@ -453,12 +464,12 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
         return new MeProfileResponse(displayName, hasRecovery, currentStreak, bestStreak, totalElevation, summitCount);
     }
 
-    public async Task<HistoryResponse> GetHistoryAsync(Guid playerId, DateOnly today, int? beforeNumber, int limit)
+    public async Task<HistoryResponse> GetHistoryAsync(Guid playerId, DateOnly revealCutoff, int? beforeNumber, int limit)
     {
         var capped = Math.Clamp(limit, 1, 50);
         await using var conn = await db.OpenConnectionAsync();
 
-        // Reveal rule enforced directly in SQL: heard & answer are NULL unless publish_date < today.
+        // Fetch limit + 1 so nextBefore never emits a trailing empty page.
         await using var cmd = new NpgsqlCommand("""
             SELECT
                 p.number,
@@ -468,12 +479,11 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
                 s.gave_up,
                 (SELECT COUNT(*)::int FROM events e WHERE e.session_id = s.id AND e.kind = 'glyphs') AS glyph_checks,
                 (SELECT COUNT(*)::int FROM events e WHERE e.session_id = s.id AND e.kind = 'answer' AND COALESCE((e.payload->>'solved')::boolean, false) = false) AS wrong_answers,
-                sc.solve_ms,
+                s.solve_ms,
                 CASE WHEN p.publish_date < $2 THEN p.heard ELSE NULL END AS revealed_heard,
                 CASE WHEN p.publish_date < $2 THEN p.answer ELSE NULL END AS revealed_answer
             FROM sessions s
             JOIN puzzles p ON p.number = s.puzzle_number
-            LEFT JOIN scores sc ON sc.session_id = s.id
             WHERE s.player_id = $1
               AND ($3::int IS NULL OR p.number < $3)
             ORDER BY p.number DESC
@@ -481,15 +491,15 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
             """, conn);
 
         cmd.Parameters.AddWithValue(playerId);
-        cmd.Parameters.AddWithValue(today);
+        cmd.Parameters.AddWithValue(revealCutoff);
         cmd.Parameters.AddWithValue((object?)beforeNumber ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(capped);
+        cmd.Parameters.AddWithValue(capped + 1);
 
-        var entries = new List<HistoryEntry>();
+        var rows = new List<HistoryEntry>();
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
         {
-            entries.Add(new HistoryEntry(
+            rows.Add(new HistoryEntry(
                 r.GetInt32(0),
                 r.GetFieldValue<DateOnly>(1).ToString("yyyy-MM-dd"),
                 r.GetInt32(2),
@@ -503,15 +513,17 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
             ));
         }
 
-        int? nextBefore = entries.Count == capped ? entries[^1].Number : null;
-        return new HistoryResponse(entries, nextBefore);
+        var hasMore = rows.Count > capped;
+        var page = hasMore ? rows.Take(capped).ToList() : rows;
+        int? nextBefore = hasMore ? page[^1].Number : null;
+        return new HistoryResponse(page, nextBefore);
     }
 
-    public async Task<ArchiveRevealResponse?> GetArchiveRevealAsync(int puzzleNumber, DateOnly today, Guid? viewerId)
+    public async Task<ArchiveRevealResponse?> GetArchiveRevealAsync(int puzzleNumber, DateOnly revealCutoff, Guid? viewerId)
     {
         await using var conn = await db.OpenConnectionAsync();
 
-        // Reveal rule enforced directly in SQL: today or future puzzles return no row (404).
+        // Reveal rule enforced directly in SQL using server-bounded revealCutoff.
         PuzzleRecord? puzzle = null;
         await using (var pCmd = new NpgsqlCommand("""
             SELECT number, publish_date, heard, answer, accepted, clip_id
@@ -520,7 +532,7 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
             """, conn))
         {
             pCmd.Parameters.AddWithValue(puzzleNumber);
-            pCmd.Parameters.AddWithValue(today);
+            pCmd.Parameters.AddWithValue(revealCutoff);
             await using var r = await pCmd.ExecuteReaderAsync();
             if (!await r.ReadAsync()) return null;
 
@@ -537,27 +549,30 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
 
         var slots = await LoadSlotsAsync(conn, puzzleNumber);
 
-        var totalPlayers = 0;
-        var summitPct = 0.0;
-        int? medianAltitude = null;
-        await using (var statCmd = new NpgsqlCommand("""
-            SELECT
-                COUNT(*)::int,
-                COALESCE(100.0 * COUNT(*) FILTER (WHERE summited) / NULLIF(COUNT(*), 0), 0)::double precision,
-                PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY altitude)::int
-            FROM sessions
-            WHERE puzzle_number = $1;
-            """, conn))
+        // Cache community stats per puzzle for 60s to avoid repeated PERCENTILE_CONT scans.
+        var stats = await cache.GetOrCreateAsync($"archive-stats:{puzzleNumber}", async entry =>
         {
+            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(60);
+            await using var statCmd = new NpgsqlCommand("""
+                SELECT
+                    COUNT(*)::int,
+                    COALESCE(100.0 * COUNT(*) FILTER (WHERE summited) / NULLIF(COUNT(*), 0), 0)::double precision,
+                    PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY altitude)::int
+                FROM sessions
+                WHERE puzzle_number = $1;
+                """, conn);
             statCmd.Parameters.AddWithValue(puzzleNumber);
             await using var r = await statCmd.ExecuteReaderAsync();
             if (await r.ReadAsync())
             {
-                totalPlayers = r.GetInt32(0);
-                summitPct = Math.Round(r.GetDouble(1), 1);
-                medianAltitude = r.IsDBNull(2) ? null : r.GetInt32(2);
+                return new ArchiveStats(
+                    r.GetInt32(0),
+                    Math.Round(r.GetDouble(1), 1),
+                    r.IsDBNull(2) ? null : r.GetInt32(2)
+                );
             }
-        }
+            return new ArchiveStats(0, 0.0, null);
+        }) ?? new ArchiveStats(0, 0.0, null);
 
         int? yourAlt = null;
         bool? yourSummited = null;
@@ -582,9 +597,9 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
             puzzle.Answer,
             $"/audio/{puzzle.ClipId}.m4a",
             slots,
-            totalPlayers,
-            summitPct,
-            medianAltitude,
+            stats.TotalPlayers,
+            stats.SummitPercent,
+            stats.MedianAltitude,
             yourAlt,
             yourSummited
         );
@@ -705,14 +720,15 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
     {
         var newId = Guid.NewGuid();
         await using (var ins = new NpgsqlCommand("""
-            INSERT INTO sessions (id, player_id, puzzle_number)
-            VALUES ($1, $2, $3)
+            INSERT INTO sessions (id, player_id, puzzle_number, scoring_version)
+            VALUES ($1, $2, $3, $4)
             ON CONFLICT (player_id, puzzle_number) DO NOTHING;
             """, conn, tx))
         {
             ins.Parameters.AddWithValue(newId);
             ins.Parameters.AddWithValue(playerId);
             ins.Parameters.AddWithValue(puzzleNumber);
+            ins.Parameters.AddWithValue(AltitudeCalculator.CurrentVersion);
             await ins.ExecuteNonQueryAsync();
         }
 
@@ -745,30 +761,6 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
         cmd.Parameters.AddWithValue(kind);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = payloadJson });
         cmd.Parameters.AddWithValue(altitudeAfter);
-        await cmd.ExecuteNonQueryAsync();
-    }
-
-    private static async Task UpsertScoreAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        Guid sessionId,
-        int puzzleNumber,
-        Guid playerId,
-        int altitude,
-        int? solveMs)
-    {
-        await using var cmd = new NpgsqlCommand("""
-            INSERT INTO scores (session_id, puzzle_number, player_id, altitude, solve_ms)
-            VALUES ($1, $2, $3, $4, $5)
-            ON CONFLICT (session_id) DO UPDATE SET
-                altitude = EXCLUDED.altitude,
-                solve_ms = EXCLUDED.solve_ms;
-            """, conn, tx);
-        cmd.Parameters.AddWithValue(sessionId);
-        cmd.Parameters.AddWithValue(puzzleNumber);
-        cmd.Parameters.AddWithValue(playerId);
-        cmd.Parameters.AddWithValue(altitude);
-        cmd.Parameters.AddWithValue((object?)solveMs ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -805,7 +797,7 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
                 if (!finished)
                 {
                     var stored = JsonSerializer.Deserialize<StoredGlyphPayload>(payload, JsonOpts);
-                    if (stored?.Slots is not null) preChecks.Add(stored.Slots);
+                    if (stored?.Feedback is not null) preChecks.Add(stored.Feedback);
                 }
             }
             else if (kind == "answer")
@@ -835,7 +827,8 @@ public sealed class PostgresGameRepo(NpgsqlDataSource db) : IGameRepo
     }
 
     private sealed record SessionRow(Guid Id, DateTimeOffset StartedAt, bool Summited, bool GaveUp, int Altitude);
-    private sealed record StoredGlyphPayload(IReadOnlyList<SlotFeedback> Slots);
+    private sealed record ArchiveStats(int TotalPlayers, double SummitPercent, int? MedianAltitude);
+    private sealed record StoredGlyphPayload(IReadOnlyList<SlotInput>? Input, IReadOnlyList<SlotFeedback> Feedback);
     private sealed record StoredAnswerPayload(string Text, bool Solved, IReadOnlyList<WordFeedback> Words, int TargetWordCount);
     private sealed record ReplayedSession(
         IReadOnlyList<IReadOnlyList<SlotFeedback>> PreSummitGlyphChecks,

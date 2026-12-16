@@ -34,17 +34,10 @@ var audioDir = ResolveDir(
 );
 
 var connString = builder.Configuration.GetConnectionString("Db");
-var sessionKey = builder.Configuration["SessionKey"];
-if (string.IsNullOrWhiteSpace(sessionKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("SessionKey is not set.");
-    sessionKey = "dev-local-session-key-do-not-use-in-prod";
-}
-
 var glyphSet = GlyphSet.LoadFromFile(glyphPath);
 
-// CLI subcommand: `dotnet GravirGlyph.Api.dll import <path|-> [--fix]`
+// CLI subcommand: `dotnet GravirGlyph.Api.dll import <path|-> [--fix] [--skip-audio-check]`
+// Runs before SessionKey validation so local/CLI imports never require web session secrets.
 if (args.Length >= 1 && string.Equals(args[0], "import", StringComparison.OrdinalIgnoreCase))
 {
     if (string.IsNullOrWhiteSpace(connString))
@@ -54,8 +47,9 @@ if (args.Length >= 1 && string.Equals(args[0], "import", StringComparison.Ordina
         return;
     }
 
-    var target = args.Length >= 2 ? args[1] : "-";
+    var target = args.Length >= 2 && !args[1].StartsWith("--") ? args[1] : "-";
     var allowFix = args.Contains("--fix", StringComparer.OrdinalIgnoreCase);
+    var skipAudio = args.Contains("--skip-audio-check", StringComparer.OrdinalIgnoreCase);
     var json = target == "-"
         ? await Console.In.ReadToEndAsync()
         : await File.ReadAllTextAsync(target);
@@ -64,14 +58,14 @@ if (args.Length >= 1 && string.Equals(args[0], "import", StringComparison.Ordina
     await Migrator.ApplyAsync(importDs, migrationsDir);
 
     var manifest = PuzzleImporter.ParseManifest(json);
-    var checkAudio = Directory.Exists(audioDir) ? audioDir : null;
     var result = await PuzzleImporter.ImportAsync(
         importDs,
         manifest,
         glyphSet,
-        DateOnly.FromDateTime(DateTime.UtcNow),
-        checkAudio,
-        allowFix);
+        DateTime.UtcNow,
+        skipAudio ? null : audioDir,
+        allowFix,
+        requireAudioDir: !skipAudio);
 
     Console.WriteLine($"Imported: {result.ImportedCount}, Fixed: {result.FixedCount}");
     if (result.MissingUpcomingDates.Count > 0)
@@ -83,34 +77,47 @@ if (args.Length >= 1 && string.Equals(args[0], "import", StringComparison.Ordina
     return;
 }
 
-NpgsqlDataSource? dataSource = null;
-IGameRepo repo;
+var sessionKey = builder.Configuration["SessionKey"];
+if (string.IsNullOrWhiteSpace(sessionKey))
+{
+    if (!builder.Environment.IsDevelopment())
+        throw new InvalidOperationException("SessionKey is not set.");
+    sessionKey = "dev-local-session-key-do-not-use-in-prod";
+}
+
+builder.Services.AddMemoryCache();
+builder.Services.AddOpenApi();
+builder.Services.AddSingleton(glyphSet);
 
 if (!string.IsNullOrWhiteSpace(connString))
 {
-    dataSource = new NpgsqlDataSourceBuilder(connString).Build();
+    var dataSource = new NpgsqlDataSourceBuilder(connString).Build();
     await Migrator.ApplyAsync(dataSource, migrationsDir);
-    repo = new PostgresGameRepo(dataSource);
+    builder.Services.AddSingleton(dataSource);
+    builder.Services.AddSingleton<IGameRepo, PostgresGameRepo>();
 
     // Seamless M1 -> M2 transition: if DB has no puzzles yet and a manifest exists on disk, bootstrap it once.
-    if (await repo.GetPuzzleCountAsync() == 0 && File.Exists(manifestPath))
+    await using var countCmd = dataSource.CreateCommand("SELECT COUNT(*)::int FROM puzzles;");
+    var existingCount = (int)(await countCmd.ExecuteScalarAsync() ?? 0);
+    if (existingCount == 0 && File.Exists(manifestPath))
     {
         var bootstrapJson = await File.ReadAllTextAsync(manifestPath);
         var manifest = PuzzleImporter.ParseManifest(bootstrapJson);
-        var checkAudio = Directory.Exists(audioDir) ? audioDir : null;
-        await PuzzleImporter.ImportAsync(dataSource, manifest, glyphSet, DateOnly.FromDateTime(DateTime.UtcNow), checkAudio);
+        if (!Directory.Exists(audioDir))
+            Console.Error.WriteLine($"Warning: audio directory '{audioDir}' missing during startup bootstrap; skipping clip existence check.");
+        await PuzzleImporter.ImportAsync(
+            dataSource,
+            manifest,
+            glyphSet,
+            DateTime.UtcNow,
+            Directory.Exists(audioDir) ? audioDir : null);
     }
 }
 else
 {
     var puzzleStore = new PuzzleStore(manifestPath, glyphSet);
-    repo = new InMemoryGameRepo(puzzleStore);
+    builder.Services.AddSingleton<IGameRepo>(new InMemoryGameRepo(puzzleStore));
 }
-
-builder.Services.AddOpenApi();
-builder.Services.AddSingleton(glyphSet);
-builder.Services.AddSingleton(repo);
-if (dataSource is not null) builder.Services.AddSingleton(dataSource);
 
 // Trust Caddy on private Docker bridge networks so per-IP rate limits see real client IPs.
 builder.Services.Configure<ForwardedHeadersOptions>(o =>

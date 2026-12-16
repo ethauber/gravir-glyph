@@ -17,12 +17,16 @@ public static class PuzzleImporter
         JsonSerializer.Deserialize<PuzzleManifest>(json, JsonOpts)
         ?? throw new InvalidOperationException("Manifest JSON was empty or invalid.");
 
-    public static void ValidateManifest(PuzzleManifest manifest, GlyphSet glyphSet, string? audioDir)
+    public static void ValidateManifest(PuzzleManifest manifest, GlyphSet glyphSet, string? audioDir, bool requireAudioDir = false)
     {
         if (manifest.GlyphSetVersion != glyphSet.Data.Version)
             throw new InvalidOperationException(
                 $"Manifest glyphSetVersion ({manifest.GlyphSetVersion}) does not match loaded glyph set ({glyphSet.Data.Version}).");
 
+        if (requireAudioDir && (string.IsNullOrWhiteSpace(audioDir) || !Directory.Exists(audioDir)))
+            throw new DirectoryNotFoundException($"Audio directory not found: '{audioDir}'. Pass --skip-audio-check to bypass.");
+
+        var checkAudio = !string.IsNullOrWhiteSpace(audioDir) && Directory.Exists(audioDir);
         var seenNumbers = new HashSet<int>();
         var seenDates = new HashSet<DateOnly>();
 
@@ -47,9 +51,9 @@ public static class PuzzleImporter
                     throw new InvalidOperationException($"Puzzle #{p.Number}: invalid rhythm '{s.Rhythm}'.");
             }
 
-            if (!string.IsNullOrWhiteSpace(audioDir))
+            if (checkAudio)
             {
-                var clipFile = Path.Combine(audioDir, $"{p.ClipId}.m4a");
+                var clipFile = Path.Combine(audioDir!, $"{p.ClipId}.m4a");
                 if (!File.Exists(clipFile))
                     throw new InvalidOperationException($"Puzzle #{p.Number}: missing audio clip {clipFile}.");
             }
@@ -60,11 +64,16 @@ public static class PuzzleImporter
         NpgsqlDataSource db,
         PuzzleManifest manifest,
         GlyphSet glyphSet,
-        DateOnly utcToday,
+        DateTime utcNow,
         string? audioDir,
-        bool allowFix = false)
+        bool allowFix = false,
+        bool requireAudioDir = false)
     {
-        ValidateManifest(manifest, glyphSet, audioDir);
+        ValidateManifest(manifest, glyphSet, audioDir, requireAudioDir);
+
+        var utcToday = DateOnly.FromDateTime(utcNow);
+        // Freeze any puzzle already live anywhere on Earth (up to UTC+14).
+        var freezeCutoff = DateWindow.FreezeCutoffDate(utcNow);
 
         await using var conn = await db.OpenConnectionAsync();
         await using var tx = await conn.BeginTransactionAsync();
@@ -78,7 +87,6 @@ public static class PuzzleImporter
             {
                 var acceptedNorm = p.Accepted.ToArray();
 
-                // Check existing puzzle for immutability rule (publish_date <= today UTC)
                 ExistingPuzzle? existing = null;
                 await using (var checkCmd = new NpgsqlCommand("""
                     SELECT publish_date, heard, answer, accepted, clip_id
@@ -100,25 +108,29 @@ public static class PuzzleImporter
                     }
                 }
 
-                if (existing is not null && existing.PublishDate <= utcToday)
+                if (existing is not null && existing.PublishDate <= freezeCutoff)
                 {
+                    var existingSlots = await LoadExistingSlotsAsync(conn, tx, p.Number);
+                    var slotsChanged = !SlotsEqual(existingSlots, p.Slots);
+
                     var coreChanged =
                         existing.PublishDate != p.PublishDate ||
                         existing.Heard != p.Heard ||
                         existing.Answer != p.Answer ||
-                        existing.ClipId != p.ClipId;
+                        existing.ClipId != p.ClipId ||
+                        slotsChanged;
 
                     var acceptedChanged = !existing.Accepted.SequenceEqual(acceptedNorm);
 
                     if (coreChanged)
                         throw new InvalidOperationException(
-                            $"Puzzle #{p.Number} ({existing.PublishDate:yyyy-MM-dd}) is immutable; core fields cannot be changed.");
+                            $"Puzzle #{p.Number} ({existing.PublishDate:yyyy-MM-dd}) is frozen (live in UTC+14); core fields and slots cannot be changed.");
 
                     if (acceptedChanged)
                     {
                         if (!allowFix)
                             throw new InvalidOperationException(
-                                $"Puzzle #{p.Number} ({existing.PublishDate:yyyy-MM-dd}) is immutable; pass --fix to update accepted alternates.");
+                                $"Puzzle #{p.Number} ({existing.PublishDate:yyyy-MM-dd}) is frozen; pass --fix to update accepted alternates.");
 
                         await using var fixCmd = new NpgsqlCommand("""
                             UPDATE puzzles
@@ -197,7 +209,6 @@ public static class PuzzleImporter
                 imported++;
             }
 
-            // Warn about any gaps in the next 14 days
             var covered = new HashSet<DateOnly>();
             await using (var gapCmd = new NpgsqlCommand("""
                 SELECT publish_date FROM puzzles
@@ -225,6 +236,47 @@ public static class PuzzleImporter
             await tx.RollbackAsync();
             throw;
         }
+    }
+
+    private static async Task<List<PuzzleSlot>> LoadExistingSlotsAsync(NpgsqlConnection conn, NpgsqlTransaction tx, int puzzleNumber)
+    {
+        var list = new List<PuzzleSlot>();
+        await using var cmd = new NpgsqlCommand("""
+            SELECT onset, nucleus, coda, rhythm, contour
+            FROM puzzle_slots
+            WHERE puzzle_number = $1
+            ORDER BY idx ASC;
+            """, conn, tx);
+        cmd.Parameters.AddWithValue(puzzleNumber);
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+        {
+            list.Add(new PuzzleSlot(
+                r.IsDBNull(0) ? null : r.GetString(0),
+                r.GetString(1),
+                r.IsDBNull(2) ? null : r.GetString(2),
+                r.GetString(3),
+                r.GetFloat(4)
+            ));
+        }
+        return list;
+    }
+
+    private static bool SlotsEqual(IReadOnlyList<PuzzleSlot> a, IReadOnlyList<PuzzleSlot> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i].Onset != b[i].Onset ||
+                a[i].Nucleus != b[i].Nucleus ||
+                a[i].Coda != b[i].Coda ||
+                a[i].Rhythm != b[i].Rhythm ||
+                Math.Abs(a[i].Contour - b[i].Contour) > 0.001)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private sealed record ExistingPuzzle(
