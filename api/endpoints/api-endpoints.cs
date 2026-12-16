@@ -1,0 +1,299 @@
+using GravirGlyph.Api.Db;
+using GravirGlyph.Api.Glyphs;
+using GravirGlyph.Api.Players;
+using GravirGlyph.Api.Puzzles;
+using Microsoft.AspNetCore.Http.HttpResults;
+
+namespace GravirGlyph.Api.Endpoints;
+
+public sealed record ApiRuntimeOptions(string SessionKey, bool AllowFuturePuzzles, bool IsDevelopment);
+
+public static class CookieAuth
+{
+    public static Guid? TryGetPlayerId(HttpContext ctx, ApiRuntimeOptions opts)
+    {
+        var raw = ctx.Request.Cookies[PlayerAuth.CookieName];
+        return PlayerAuth.TryVerifyCookieValue(raw, opts.SessionKey, out var id) ? id : null;
+    }
+
+    public static void SetPlayerCookie(HttpContext ctx, Guid playerId, ApiRuntimeOptions opts)
+    {
+        ctx.Response.Cookies.Append(
+            PlayerAuth.CookieName,
+            PlayerAuth.SignCookieValue(playerId, opts.SessionKey),
+            new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = !opts.IsDevelopment || ctx.Request.IsHttps,
+                SameSite = SameSiteMode.Lax,
+                Path = "/",
+                MaxAge = TimeSpan.FromDays(365),
+                IsEssential = true
+            });
+    }
+
+    public static async Task<PlayerProfile> EnsurePlayerCookieAsync(
+        HttpContext ctx,
+        IGameRepo repo,
+        ApiRuntimeOptions opts)
+    {
+        var existing = TryGetPlayerId(ctx, opts);
+        var profile = await repo.EnsurePlayerAsync(existing);
+        SetPlayerCookie(ctx, profile.Id, opts);
+        return profile;
+    }
+}
+
+public static class ApiEndpointExtensions
+{
+    private static DateOnly ResolveDay(string? date) => DateWindow.ResolveClientDate(date, DateTime.UtcNow);
+    private static DateOnly ResolveRevealCutoff(string? date) => DateWindow.ResolveRevealCutoff(date, DateTime.UtcNow);
+
+    private static TodayPuzzleResponse ToPuzzleResponse(PuzzleRecord puzzle, SessionSnapshot? session, DateOnly? overrideDate = null) =>
+        new(
+            puzzle.Number,
+            (overrideDate ?? puzzle.PublishDate).ToString("yyyy-MM-dd"),
+            $"/audio/{puzzle.ClipId}.m4a",
+            puzzle.Slots.Count,
+            puzzle.Slots.Select(s => s.Rhythm).ToList(),
+            puzzle.Slots.Select(s => s.Contour).ToList(),
+            session
+        );
+
+    private static Task<PuzzleRecord?> ResolvePuzzleAsync(IGameRepo repo, int? number, string? date, ApiRuntimeOptions opts) =>
+        number is { } n
+            ? repo.GetPuzzleByNumberAsync(n, ResolveDay(date), opts.AllowFuturePuzzles)
+            : repo.GetPuzzleForDateAsync(ResolveDay(date));
+
+    public static WebApplication MapGravirGlyphEndpoints(this WebApplication app)
+    {
+        app.MapHealthAndGlyphEndpoints();
+        app.MapPlayerEndpoints();
+        app.MapPuzzleEndpoints();
+        app.MapLogbookEndpoints();
+        return app;
+    }
+
+    private static void MapHealthAndGlyphEndpoints(this WebApplication app)
+    {
+        app.MapGet("/api/health", async (IGameRepo repo) =>
+            TypedResults.Ok(new HealthResponse("ok", await repo.GetPuzzleCountAsync(), repo.StorageKind)))
+            .WithName("GetHealth");
+
+        app.MapGet("/api/glyphs/set", (GlyphSet set) =>
+            TypedResults.Ok(set.Data))
+            .WithName("GetGlyphSet");
+    }
+
+    private static void MapPlayerEndpoints(this WebApplication app)
+    {
+        app.MapPost("/api/player", async (HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            TypedResults.Ok(await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts)))
+            .RequireRateLimiting("player-write")
+            .WithName("EnsurePlayer");
+
+        app.MapPost("/api/player/recovery", async (HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+        {
+            var profile = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            return TypedResults.Ok(new RecoveryCodeResponse(await repo.IssueRecoveryCodeAsync(profile.Id)));
+        }).RequireRateLimiting("player-write").WithName("IssueRecoveryCode");
+
+        app.MapPost("/api/player/restore", async Task<Results<Ok<PlayerProfile>, ProblemHttpResult>> (
+            RestoreRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Code))
+                return TypedResults.Problem("Recovery code is required.", statusCode: StatusCodes.Status400BadRequest);
+
+            var restoredId = await repo.RestorePlayerByRecoveryCodeAsync(req.Code);
+            if (restoredId is null)
+                return TypedResults.Problem("Invalid recovery code.", statusCode: StatusCodes.Status404NotFound);
+
+            var profile = await repo.EnsurePlayerAsync(restoredId.Value);
+            CookieAuth.SetPlayerCookie(ctx, profile.Id, opts);
+            return TypedResults.Ok(profile);
+        }).RequireRateLimiting("restore").WithName("RestorePlayer");
+
+        app.MapPut("/api/player/name", async Task<Results<Ok<PlayerProfile>, ProblemHttpResult>> (
+            DisplayNameRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+        {
+            var profile = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            var result = await repo.SetDisplayNameAsync(profile.Id, req.DisplayName ?? string.Empty);
+            if (result.Status != DisplayNameStatus.Ok)
+            {
+                var status = result.Status == DisplayNameStatus.Taken
+                    ? StatusCodes.Status409Conflict
+                    : StatusCodes.Status400BadRequest;
+                return TypedResults.Problem(result.Error ?? "Invalid display name.", statusCode: status);
+            }
+
+            return TypedResults.Ok(await repo.EnsurePlayerAsync(profile.Id));
+        }).RequireRateLimiting("player-write").WithName("SetDisplayName");
+    }
+
+    private static void MapPuzzleEndpoints(this WebApplication app)
+    {
+        app.MapGet("/api/puzzles", async (string? date, IGameRepo repo, ApiRuntimeOptions opts) =>
+            TypedResults.Ok(await repo.ListAvailablePuzzlesAsync(ResolveDay(date), opts.AllowFuturePuzzles)))
+            .WithName("ListPuzzles");
+
+        async Task<Results<Ok<TodayPuzzleResponse>, ProblemHttpResult>> HandleGetPuzzle(
+            int? number, string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts)
+        {
+            var day = ResolveDay(date);
+            var puzzle = await ResolvePuzzleAsync(repo, number, date, opts);
+            if (puzzle is null)
+            {
+                return number is null
+                    ? TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable)
+                    : TypedResults.Problem("Puzzle not found.", statusCode: StatusCodes.Status404NotFound);
+            }
+
+            var playerId = CookieAuth.TryGetPlayerId(ctx, opts);
+            var session = playerId is { } pid ? await repo.GetSessionSnapshotAsync(pid, puzzle) : null;
+            return TypedResults.Ok(ToPuzzleResponse(puzzle, session, number is null ? day : null));
+        }
+
+        async Task<Results<Ok<GlyphSubmissionResponse>, ProblemHttpResult>> HandleSubmitGlyphs(
+            int? number, string? date, GlyphSubmissionRequest req, HttpContext ctx, IGameRepo repo, GlyphSet set, ApiRuntimeOptions opts)
+        {
+            var puzzle = await ResolvePuzzleAsync(repo, number, date, opts);
+            if (puzzle is null)
+            {
+                return number is null
+                    ? TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable)
+                    : TypedResults.Problem("Puzzle not found.", statusCode: StatusCodes.Status404NotFound);
+            }
+
+            if (req.Slots is null || req.Slots.Count != puzzle.Slots.Count)
+                return TypedResults.Problem($"Expected {puzzle.Slots.Count} slots.", statusCode: StatusCodes.Status400BadRequest);
+
+            var player = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            return TypedResults.Ok(await repo.SubmitGlyphsAsync(player.Id, puzzle, req.Slots, set));
+        }
+
+        async Task<Results<Ok<AnswerResponse>, ProblemHttpResult>> HandleSubmitAnswer(
+            int? number, string? date, AnswerRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts)
+        {
+            var puzzle = await ResolvePuzzleAsync(repo, number, date, opts);
+            if (puzzle is null)
+            {
+                return number is null
+                    ? TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable)
+                    : TypedResults.Problem("Puzzle not found.", statusCode: StatusCodes.Status404NotFound);
+            }
+
+            if (string.IsNullOrWhiteSpace(req.Text) || req.Text.Length > 120)
+                return TypedResults.Problem("Answer must be 1-120 characters.", statusCode: StatusCodes.Status400BadRequest);
+
+            var player = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            return TypedResults.Ok(await repo.SubmitAnswerAsync(player.Id, puzzle, req.Text));
+        }
+
+        async Task<Results<Ok<GiveUpResponse>, ProblemHttpResult>> HandleGiveUp(
+            int? number, string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts)
+        {
+            var puzzle = await ResolvePuzzleAsync(repo, number, date, opts);
+            if (puzzle is null)
+            {
+                return number is null
+                    ? TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable)
+                    : TypedResults.Problem("Puzzle not found.", statusCode: StatusCodes.Status404NotFound);
+            }
+
+            var playerId = CookieAuth.TryGetPlayerId(ctx, opts);
+            if (playerId is null)
+                return TypedResults.Problem("Make at least one guess or sound check before giving up.", statusCode: StatusCodes.Status400BadRequest);
+
+            var attempt = await repo.GiveUpAsync(playerId.Value, puzzle);
+            if (!attempt.Allowed || attempt.Response is null)
+                return TypedResults.Problem(attempt.Error ?? "Cannot give up yet.", statusCode: StatusCodes.Status400BadRequest);
+
+            return TypedResults.Ok(attempt.Response);
+        }
+
+        app.MapGet("/api/puzzle/today", (string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            HandleGetPuzzle(null, date, ctx, repo, opts)).WithName("GetTodayPuzzle");
+
+        app.MapGet("/api/puzzles/{number:int}", (int number, string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            HandleGetPuzzle(number, date, ctx, repo, opts)).WithName("GetPuzzleByNumber");
+
+        app.MapPost("/api/listen", async Task<Results<NoContent, ProblemHttpResult>> (
+            string? date, int? number, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+        {
+            var puzzle = await ResolvePuzzleAsync(repo, number, date, opts);
+            if (puzzle is null)
+                return TypedResults.Problem("Puzzle not found.", statusCode: StatusCodes.Status404NotFound);
+
+            var player = await CookieAuth.EnsurePlayerCookieAsync(ctx, repo, opts);
+            await repo.RecordListenAsync(player.Id, puzzle);
+            return TypedResults.NoContent();
+        }).WithName("RecordListen");
+
+        app.MapPost("/api/glyphs", (string? date, GlyphSubmissionRequest req, HttpContext ctx, IGameRepo repo, GlyphSet set, ApiRuntimeOptions opts) =>
+            HandleSubmitGlyphs(null, date, req, ctx, repo, set, opts)).WithName("SubmitGlyphs");
+
+        app.MapPost("/api/puzzles/{number:int}/glyphs", (int number, string? date, GlyphSubmissionRequest req, HttpContext ctx, IGameRepo repo, GlyphSet set, ApiRuntimeOptions opts) =>
+            HandleSubmitGlyphs(number, date, req, ctx, repo, set, opts)).WithName("SubmitGlyphsByNumber");
+
+        app.MapPost("/api/answer", (string? date, AnswerRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            HandleSubmitAnswer(null, date, req, ctx, repo, opts)).RequireRateLimiting("answer").WithName("SubmitAnswer");
+
+        app.MapPost("/api/puzzles/{number:int}/answer", (int number, string? date, AnswerRequest req, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            HandleSubmitAnswer(number, date, req, ctx, repo, opts)).RequireRateLimiting("answer").WithName("SubmitAnswerByNumber");
+
+        app.MapPost("/api/give-up", (string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            HandleGiveUp(null, date, ctx, repo, opts)).WithName("GiveUp");
+
+        app.MapPost("/api/puzzles/{number:int}/give-up", (int number, string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            HandleGiveUp(number, date, ctx, repo, opts)).WithName("GiveUpByNumber");
+    }
+
+    private static void MapLogbookEndpoints(this WebApplication app)
+    {
+        async Task<Results<Ok<LeaderboardResponse>, ProblemHttpResult>> HandleLeaderboard(
+            int? number, string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts)
+        {
+            var puzzle = await ResolvePuzzleAsync(repo, number, date, opts);
+            if (puzzle is null)
+            {
+                return number is null
+                    ? TypedResults.Problem("No puzzles loaded.", statusCode: StatusCodes.Status503ServiceUnavailable)
+                    : TypedResults.Problem("Puzzle not found.", statusCode: StatusCodes.Status404NotFound);
+            }
+
+            return TypedResults.Ok(await repo.GetLeaderboardAsync(puzzle.Number, CookieAuth.TryGetPlayerId(ctx, opts)));
+        }
+
+        app.MapGet("/api/leaderboard/today", (string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            HandleLeaderboard(null, date, ctx, repo, opts)).WithName("GetTodayLeaderboard");
+
+        app.MapGet("/api/puzzles/{number:int}/leaderboard", (int number, string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+            HandleLeaderboard(number, date, ctx, repo, opts)).WithName("GetLeaderboardByNumber");
+
+        // Read endpoints never mint new player rows.
+        app.MapGet("/api/me", async (string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+        {
+            var playerId = CookieAuth.TryGetPlayerId(ctx, opts);
+            if (playerId is null || await repo.FindPlayerAsync(playerId.Value) is null)
+                return TypedResults.Ok(new MeProfileResponse("Anonymous climber", false, 0, 0, 0, 0));
+
+            return TypedResults.Ok(await repo.GetMeProfileAsync(playerId.Value, ResolveDay(date)));
+        }).WithName("GetMe");
+
+        app.MapGet("/api/me/history", async (string? date, int? before, int? limit, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+        {
+            var playerId = CookieAuth.TryGetPlayerId(ctx, opts);
+            if (playerId is null || await repo.FindPlayerAsync(playerId.Value) is null)
+                return TypedResults.Ok(new HistoryResponse([], null));
+
+            return TypedResults.Ok(await repo.GetHistoryAsync(playerId.Value, ResolveRevealCutoff(date), before, limit ?? 30));
+        }).WithName("GetMyHistory");
+
+        app.MapGet("/api/archive/{number:int}", async Task<Results<Ok<ArchiveRevealResponse>, NotFound>> (
+            int number, string? date, HttpContext ctx, IGameRepo repo, ApiRuntimeOptions opts) =>
+        {
+            var reveal = await repo.GetArchiveRevealAsync(number, ResolveRevealCutoff(date), CookieAuth.TryGetPlayerId(ctx, opts));
+            return reveal is null ? TypedResults.NotFound() : TypedResults.Ok(reveal);
+        }).WithName("GetArchiveReveal");
+    }
+}

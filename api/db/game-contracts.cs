@@ -17,6 +17,8 @@ public sealed record SessionSnapshot(
     bool Summited,
     bool GaveUp,
     int GlyphChecks,
+    IReadOnlyList<IReadOnlyList<SlotFeedback>> GlyphHistory,
+    IReadOnlyList<SlotInput>? LastSlots,
     IReadOnlyList<AnswerResponse> Answers,
     string? Heard,
     string? Answer
@@ -29,7 +31,6 @@ public sealed record TodayPuzzleResponse(
     int SlotCount,
     IReadOnlyList<string> Rhythm,
     IReadOnlyList<double> Contour,
-    int MaxGlyphSubmissions,
     SessionSnapshot? Session
 );
 

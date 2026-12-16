@@ -159,7 +159,7 @@ public sealed class PostgresGameRepo(
         await using var conn = await db.OpenConnectionAsync();
         var session = await FindSessionAsync(conn, playerId, puzzle.Number);
         if (session is null)
-            return new SessionSnapshot(0, false, false, 0, [], null, null);
+            return new SessionSnapshot(0, false, false, 0, [], null, [], null, null);
 
         var state = await ReplaySessionEventsAsync(conn, session.Id, puzzle);
         var revealed = session.Summited || session.GaveUp;
@@ -168,6 +168,8 @@ public sealed class PostgresGameRepo(
             session.Summited,
             session.GaveUp,
             state.TotalGlyphChecks,
+            state.AllGlyphFeedback,
+            state.LastSlots,
             state.Answers,
             revealed ? puzzle.Heard : null,
             revealed ? puzzle.Answer : null
@@ -771,6 +773,8 @@ public sealed class PostgresGameRepo(
         NpgsqlTransaction? tx = null)
     {
         var preChecks = new List<IReadOnlyList<SlotFeedback>>();
+        var allFeedback = new List<IReadOnlyList<SlotFeedback>>();
+        IReadOnlyList<SlotInput>? lastSlots = null;
         var totalChecks = 0;
         var evals = new List<AnswerEvaluation>();
         var responses = new List<AnswerResponse>();
@@ -794,11 +798,14 @@ public sealed class PostgresGameRepo(
             if (kind == "glyphs")
             {
                 totalChecks++;
-                if (!finished)
+                var stored = JsonSerializer.Deserialize<StoredGlyphPayload>(payload, JsonOpts);
+                if (stored?.Feedback is not null)
                 {
-                    var stored = JsonSerializer.Deserialize<StoredGlyphPayload>(payload, JsonOpts);
-                    if (stored?.Feedback is not null) preChecks.Add(stored.Feedback);
+                    allFeedback.Add(stored.Feedback);
+                    if (!finished) preChecks.Add(stored.Feedback);
                 }
+                if (stored?.Input is not null)
+                    lastSlots = stored.Input;
             }
             else if (kind == "answer")
             {
@@ -823,7 +830,7 @@ public sealed class PostgresGameRepo(
             }
         }
 
-        return new ReplayedSession(preChecks, totalChecks, evals, responses);
+        return new ReplayedSession(preChecks, allFeedback, lastSlots, totalChecks, evals, responses);
     }
 
     private sealed record SessionRow(Guid Id, DateTimeOffset StartedAt, bool Summited, bool GaveUp, int Altitude);
@@ -832,6 +839,8 @@ public sealed class PostgresGameRepo(
     private sealed record StoredAnswerPayload(string Text, bool Solved, IReadOnlyList<WordFeedback> Words, int TargetWordCount);
     private sealed record ReplayedSession(
         IReadOnlyList<IReadOnlyList<SlotFeedback>> PreSummitGlyphChecks,
+        IReadOnlyList<IReadOnlyList<SlotFeedback>> AllGlyphFeedback,
+        IReadOnlyList<SlotInput>? LastSlots,
         int TotalGlyphChecks,
         IReadOnlyList<AnswerEvaluation> AnswerEvals,
         IReadOnlyList<AnswerResponse> Answers

@@ -89,7 +89,7 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
     public Task<SessionSnapshot> GetSessionSnapshotAsync(Guid playerId, PuzzleRecord puzzle)
     {
         if (!_sessions.TryGetValue((playerId, puzzle.Number), out var s))
-            return Task.FromResult(new SessionSnapshot(0, false, false, 0, [], null, null));
+            return Task.FromResult(new SessionSnapshot(0, false, false, 0, [], null, [], null, null));
 
         lock (s)
         {
@@ -99,6 +99,8 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
                 s.Summited,
                 s.GaveUp,
                 s.TotalGlyphChecks,
+                s.AllGlyphFeedback.ToList(),
+                s.LastSlots,
                 s.Answers.ToList(),
                 revealed ? puzzle.Heard : null,
                 revealed ? puzzle.Answer : null
@@ -130,6 +132,8 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
         lock (s)
         {
             s.TotalGlyphChecks++;
+            s.AllGlyphFeedback.Add(feedback);
+            s.LastSlots = slots.ToList();
             if (!s.Summited && !s.GaveUp)
             {
                 s.PreSummitGlyphChecks.Add(feedback);
@@ -325,6 +329,8 @@ public sealed class InMemoryGameRepo(PuzzleStore store) : IGameRepo
         public int TotalGlyphChecks { get; set; }
         public int? SolveMs { get; set; }
         public List<IReadOnlyList<SlotFeedback>> PreSummitGlyphChecks { get; } = [];
+        public List<IReadOnlyList<SlotFeedback>> AllGlyphFeedback { get; } = [];
+        public IReadOnlyList<SlotInput>? LastSlots { get; set; }
         public List<AnswerEvaluation> AnswerEvals { get; } = [];
         public List<AnswerResponse> Answers { get; } = [];
     }

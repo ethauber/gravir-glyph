@@ -164,22 +164,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/puzzles/{number}/glyphs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["SubmitGlyphsByNumber"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/glyphs": {
         parameters: {
             query?: never;
@@ -196,7 +180,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/puzzles/{number}/answer": {
+    "/api/puzzles/{number}/glyphs": {
         parameters: {
             query?: never;
             header?: never;
@@ -205,7 +189,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["SubmitAnswerByNumber"];
+        post: operations["SubmitGlyphsByNumber"];
         delete?: never;
         options?: never;
         head?: never;
@@ -228,7 +212,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/puzzles/{number}/give-up": {
+    "/api/puzzles/{number}/answer": {
         parameters: {
             query?: never;
             header?: never;
@@ -237,7 +221,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["GiveUpByNumber"];
+        post: operations["SubmitAnswerByNumber"];
         delete?: never;
         options?: never;
         head?: never;
@@ -254,6 +238,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["GiveUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/puzzles/{number}/give-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["GiveUpByNumber"];
         delete?: never;
         options?: never;
         head?: never;
@@ -351,28 +351,28 @@ export interface components {
             solved: boolean;
             words: components["schemas"]["WordFeedback"][];
             /** Format: int32 */
-            targetWordCount: number | string;
+            targetWordCount: number;
             /** Format: int32 */
-            altitude: number | string;
+            altitude: number;
             heard: null | string;
             answer: null | string;
         };
         ArchiveRevealResponse: {
             /** Format: int32 */
-            number: number | string;
+            number: number;
             date: string;
             heard: string;
             answer: string;
             clipUrl: string;
             slots: components["schemas"]["PuzzleSlot"][];
             /** Format: int32 */
-            totalPlayers: number | string;
+            totalPlayers: number;
             /** Format: double */
-            summitPercent: number | string;
+            summitPercent: number;
             /** Format: int32 */
-            medianAltitude: null | number | string;
+            medianAltitude: null | number;
             /** Format: int32 */
-            yourAltitude: null | number | string;
+            yourAltitude: null | number;
             yourSummited: null | boolean;
         };
         ConsonantGlyph: {
@@ -383,22 +383,22 @@ export interface components {
             voiced: boolean;
             hint: string;
             /** Format: int32 */
-            row: number | string;
+            row: number;
             /** Format: int32 */
-            col: number | string;
+            col: number;
         };
         DisplayNameRequest: {
             displayName: null | string;
         };
         GiveUpResponse: {
             /** Format: int32 */
-            altitude: number | string;
+            altitude: number;
             heard: string;
             answer: string;
         };
         GlyphSetData: {
             /** Format: int32 */
-            version: number | string;
+            version: number;
             consonants: components["schemas"]["ConsonantGlyph"][];
             vowels: components["schemas"]["VowelGlyph"][];
         };
@@ -409,49 +409,49 @@ export interface components {
             slots: components["schemas"]["SlotFeedback"][];
             allSolved: boolean;
             /** Format: int32 */
-            altitude: number | string;
+            altitude: number;
         };
         HealthResponse: {
             status: string;
             /** Format: int32 */
-            puzzlesLoaded: number | string;
+            puzzlesLoaded: number;
             storage: string;
         };
         HistoryEntry: {
             /** Format: int32 */
-            number: number | string;
+            number: number;
             date: string;
             /** Format: int32 */
-            altitude: number | string;
+            altitude: number;
             summited: boolean;
             gaveUp: boolean;
             /** Format: int32 */
-            glyphChecks: number | string;
+            glyphChecks: number;
             /** Format: int32 */
-            wrongAnswers: number | string;
+            wrongAnswers: number;
             /** Format: int32 */
-            solveMs: null | number | string;
+            solveMs: null | number;
             heard: null | string;
             answer: null | string;
         };
         HistoryResponse: {
             entries: components["schemas"]["HistoryEntry"][];
             /** Format: int32 */
-            nextBefore: null | number | string;
+            nextBefore: null | number;
         };
         LeaderboardEntry: {
             /** Format: int32 */
-            rank: number | string;
+            rank: number;
             displayName: string;
             /** Format: int32 */
-            altitude: number | string;
+            altitude: number;
             /** Format: int32 */
-            solveMs: null | number | string;
+            solveMs: null | number;
             isYou: boolean;
         };
         LeaderboardResponse: {
             /** Format: int32 */
-            puzzleNumber: number | string;
+            puzzleNumber: number;
             top: components["schemas"]["LeaderboardEntry"][];
             caller: null | components["schemas"]["LeaderboardEntry"];
         };
@@ -459,13 +459,13 @@ export interface components {
             displayName: string;
             hasRecoveryCode: boolean;
             /** Format: int32 */
-            currentStreak: number | string;
+            currentStreak: number;
             /** Format: int32 */
-            bestStreak: number | string;
+            bestStreak: number;
             /** Format: int32 */
-            totalElevation: number | string;
+            totalElevation: number;
             /** Format: int32 */
-            summitCount: number | string;
+            summitCount: number;
         };
         PlayerProfile: {
             /** Format: uuid */
@@ -479,11 +479,11 @@ export interface components {
             coda: null | string;
             rhythm: string;
             /** Format: double */
-            contour: number | string;
+            contour: number;
         };
         PuzzleSummary: {
             /** Format: int32 */
-            number: number | string;
+            number: number;
             date: string;
         };
         RecoveryCodeResponse: {
@@ -494,18 +494,20 @@ export interface components {
         };
         SessionSnapshot: {
             /** Format: int32 */
-            altitude: number | string;
+            altitude: number;
             summited: boolean;
             gaveUp: boolean;
             /** Format: int32 */
-            glyphChecks: number | string;
+            glyphChecks: number;
+            glyphHistory: components["schemas"]["SlotFeedback"][][];
+            lastSlots: null | components["schemas"]["SlotInput"][];
             answers: components["schemas"]["AnswerResponse"][];
             heard: null | string;
             answer: null | string;
         };
         SlotFeedback: {
             /** Format: int32 */
-            index: number | string;
+            index: number;
             onset: null | string;
             nucleus: string;
             coda: null | string;
@@ -519,15 +521,13 @@ export interface components {
         };
         TodayPuzzleResponse: {
             /** Format: int32 */
-            number: number | string;
+            number: number;
             date: string;
             clipUrl: string;
             /** Format: int32 */
-            slotCount: number | string;
+            slotCount: number;
             rhythm: string[];
-            contour: (number | string)[];
-            /** Format: int32 */
-            maxGlyphSubmissions: number | string;
+            contour: number[];
             session: null | components["schemas"]["SessionSnapshot"];
         };
         VowelGlyph: {
@@ -536,12 +536,12 @@ export interface components {
             height: string;
             backness: string;
             rounded: boolean;
-            chladni: (number | string)[];
+            chladni: number[];
             hint: string;
             /** Format: int32 */
-            row: number | string;
+            row: number;
             /** Format: int32 */
-            col: number | string;
+            col: number;
         };
         WordFeedback: {
             word: string;
@@ -658,24 +658,6 @@ export interface operations {
                     "application/json": components["schemas"]["PlayerProfile"];
                 };
             };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": string;
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": string;
-                };
-            };
         };
     };
     SetDisplayName: {
@@ -698,24 +680,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlayerProfile"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": string;
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": string;
                 };
             };
         };
@@ -786,20 +750,13 @@ export interface operations {
                     "application/json": components["schemas"]["TodayPuzzleResponse"];
                 };
             };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
         };
     };
     RecordListen: {
         parameters: {
             query?: {
                 date?: string;
-                number?: number | string;
+                number?: number;
             };
             header?: never;
             path?: never;
@@ -809,50 +766,6 @@ export interface operations {
         responses: {
             /** @description No Content */
             204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    SubmitGlyphsByNumber: {
-        parameters: {
-            query?: {
-                date?: string;
-            };
-            header?: never;
-            path: {
-                number: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GlyphSubmissionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GlyphSubmissionResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": string;
-                };
-            };
-            /** @description Not Found */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -884,13 +797,58 @@ export interface operations {
                     "application/json": components["schemas"]["GlyphSubmissionResponse"];
                 };
             };
-            /** @description Bad Request */
-            400: {
+        };
+    };
+    SubmitGlyphsByNumber: {
+        parameters: {
+            query?: {
+                date?: string;
+            };
+            header?: never;
+            path: {
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GlyphSubmissionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": string;
+                    "application/json": components["schemas"]["GlyphSubmissionResponse"];
+                };
+            };
+        };
+    };
+    SubmitAnswer: {
+        parameters: {
+            query?: {
+                date?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerResponse"];
                 };
             };
         };
@@ -921,68 +879,15 @@ export interface operations {
                     "application/json": components["schemas"]["AnswerResponse"];
                 };
             };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": string;
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
         };
     };
-    SubmitAnswer: {
+    GiveUp: {
         parameters: {
             query?: {
                 date?: string;
             };
             header?: never;
             path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AnswerRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AnswerResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": string;
-                };
-            };
-        };
-    };
-    GiveUpByNumber: {
-        parameters: {
-            query?: {
-                date?: string;
-            };
-            header?: never;
-            path: {
-                number: number;
-            };
             cookie?: never;
         };
         requestBody?: never;
@@ -996,22 +901,17 @@ export interface operations {
                     "application/json": components["schemas"]["GiveUpResponse"];
                 };
             };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
         };
     };
-    GiveUp: {
+    GiveUpByNumber: {
         parameters: {
             query?: {
                 date?: string;
             };
             header?: never;
-            path?: never;
+            path: {
+                number: number;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1071,13 +971,6 @@ export interface operations {
                     "application/json": components["schemas"]["LeaderboardResponse"];
                 };
             };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
         };
     };
     GetMe: {
@@ -1106,8 +999,8 @@ export interface operations {
         parameters: {
             query?: {
                 date?: string;
-                before?: number | string;
-                limit?: number | string;
+                before?: number;
+                limit?: number;
             };
             header?: never;
             path?: never;
