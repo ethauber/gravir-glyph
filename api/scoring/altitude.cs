@@ -5,24 +5,77 @@ namespace GravirGlyph.Api.Scoring;
 
 public static class AltitudeCalculator
 {
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
     public const double MinGlyphDecay = 0.4;
+    public const int BasePeakAltitude = 1000;
+    public const int ExtraAltitudePerSyllable = 50;
+    public const int MaxExtraAltitude = 150;
+
+    public const long EffortTimeThresholdMs = 15_000;
+    public const int EffortTimeBonus = 100;
+    public const int EffortPerAttemptBonus = 50;
+    public const int EffortMaxAttempts = 3;
+
+    public const int FreeListens = 2;
+    public const int ListenPenaltyStep = 8;
+    public const int MaxListenPenalty = 80;
+
+    public const long FreeSolveTimeMs = 10_000;
+    public const long TimePenaltyStepMs = 3_000;
+    public const int MaxTimePenalty = 60;
+
+    /// <summary>
+    /// Dynamic mountain peak altitude based on puzzle syllable complexity:
+    /// 3 or fewer syllables = 1000 m, +50 m per extra syllable up to 1150 m.
+    /// </summary>
+    public static int MaxAltitudeForSlots(int slotCount)
+    {
+        var extra = Math.Clamp(slotCount - 3, 0, MaxExtraAltitude / ExtraAltitudePerSyllable);
+        return BasePeakAltitude + extra * ExtraAltitudePerSyllable;
+    }
 
     public static double GlyphDecayForAttempt(int attemptIndex) =>
         Math.Max(MinGlyphDecay, Math.Pow(0.8, attemptIndex));
 
     /// <summary>
-    /// Computes monotonic altitude (0..1000 m) from pre-summit glyph checks and answer evaluations.
-    /// Matches the client preview formula 1-to-1 while remaining strictly server-authoritative.
+    /// Effort floor so players who genuinely try (and later give up) don't walk away with 0 m.
+    /// - Immediate give-up (&lt;15s with &lt;2 attempts) =&gt; 0 m.
+    /// - Spending &gt;=15s =&gt; +100 m.
+    /// - Each guess or glyph check =&gt; +50 m (up to 3 attempts = +150 m).
+    /// Maximum effort floor = 250 m.
+    /// </summary>
+    public static int ComputeEffortFloor(long elapsedMs, int totalAttempts)
+    {
+        var safeAttempts = Math.Max(0, totalAttempts);
+        var hasTimeEffort = elapsedMs >= EffortTimeThresholdMs;
+
+        // Giving up immediately (<15s) after a single quick attempt stays 0 m.
+        if (!hasTimeEffort && safeAttempts < 2)
+            return 0;
+
+        var timeBonus = hasTimeEffort ? EffortTimeBonus : 0;
+        var attemptBonus = Math.Min(EffortMaxAttempts, safeAttempts) * EffortPerAttemptBonus;
+        return timeBonus + attemptBonus;
+    }
+
+    /// <summary>
+    /// Computes monotonic altitude (0..MaxAltitudeForSlots m) from pre-summit glyph checks,
+    /// answer evaluations, elapsed session time, and listen count. Strictly server-authoritative.
     /// </summary>
     public static int Compute(
         int slotCount,
         IReadOnlyList<IReadOnlyList<SlotFeedback>> preSummitGlyphChecks,
-        IReadOnlyList<AnswerEvaluation> answers)
+        IReadOnlyList<AnswerEvaluation> answers,
+        long elapsedMs = 0,
+        int listens = 0,
+        int? totalGlyphChecksOverride = null)
     {
         if (slotCount <= 0) return 0;
 
-        var perSlot = 400.0 / slotCount;
+        var peak = MaxAltitudeForSlots(slotCount);
+        var glyphPool = peak * 0.40;
+        var answerPool = peak * 0.60;
+        var perSlot = glyphPool / slotCount;
         var glyphMetres = 0.0;
         var claimed = new HashSet<int>();
 
@@ -58,20 +111,30 @@ public static class AltitudeCalculator
             }
 
             var closeness = Math.Min(0.9, (exact + 0.45 * present) / targetWords);
-            var attemptPotential = 600.0 * Math.Pow(0.85, wrongCount);
+            var attemptPotential = answerPool * Math.Pow(0.85, wrongCount);
             bestWordMetres = Math.Max(bestWordMetres, attemptPotential * closeness);
             wrongCount++;
         }
 
-        var preSummitAltitude = (int)Math.Floor(glyphMetres + bestWordMetres);
+        var effectiveGlyphChecks = Math.Max(preSummitGlyphChecks.Count, totalGlyphChecksOverride ?? 0);
+        var effortFloor = ComputeEffortFloor(elapsedMs, wrongCount + effectiveGlyphChecks);
+        var rawPreSummit = (int)Math.Floor(glyphMetres + bestWordMetres);
+        var preSummitAltitude = Math.Min(peak - 100, Math.Max(effortFloor, rawPreSummit));
 
         if (solved)
         {
             var unclaimedCount = slotCount - claimed.Count;
-            var nextDecay = GlyphDecayForAttempt(preSummitGlyphChecks.Count);
+            var nextDecay = GlyphDecayForAttempt(effectiveGlyphChecks);
             var totalGlyphMetres = glyphMetres + unclaimedCount * perSlot * nextDecay;
-            var summitMetres = 600.0 * Math.Pow(0.85, wrongCount);
-            return Math.Max(preSummitAltitude, (int)Math.Floor(totalGlyphMetres + summitMetres));
+            var summitMetres = answerPool * Math.Pow(0.85, wrongCount);
+
+            var listenPenalty = Math.Min(MaxListenPenalty, Math.Max(0, listens - FreeListens) * ListenPenaltyStep);
+            var timePenalty = elapsedMs > FreeSolveTimeMs
+                ? (int)Math.Min(MaxTimePenalty, (elapsedMs - FreeSolveTimeMs) / TimePenaltyStepMs)
+                : 0;
+
+            var dynamicSummit = (int)Math.Floor(totalGlyphMetres + summitMetres) - listenPenalty - timePenalty;
+            return Math.Clamp(Math.Max(preSummitAltitude, dynamicSummit), effortFloor, peak);
         }
 
         return preSummitAltitude;

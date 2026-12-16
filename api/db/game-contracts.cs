@@ -4,7 +4,7 @@ using GravirGlyph.Api.Puzzles;
 
 namespace GravirGlyph.Api.Db;
 
-public sealed record HealthResponse(string Status, int PuzzlesLoaded, string Storage);
+public sealed record HealthResponse(string Status, int PuzzlesLoaded, string Storage, bool LocalAdmin = false);
 public sealed record PuzzleSummary(int Number, string Date);
 
 public sealed record PlayerProfile(Guid Id, string DisplayName, bool HasRecoveryCode);
@@ -29,6 +29,7 @@ public sealed record TodayPuzzleResponse(
     string Date,
     string ClipUrl,
     int SlotCount,
+    int MaxAltitude,
     IReadOnlyList<string> Rhythm,
     IReadOnlyList<double> Contour,
     SessionSnapshot? Session
@@ -54,11 +55,33 @@ public sealed record AnswerResponse(
 public sealed record GiveUpResponse(int Altitude, string Heard, string Answer);
 public sealed record GiveUpAttemptResult(bool Allowed, GiveUpResponse? Response, string? Error);
 
-public sealed record LeaderboardEntry(int Rank, string DisplayName, int Altitude, int? SolveMs, bool IsYou);
+public sealed record LeaderboardEntry(int Rank, string DisplayName, int Altitude, int? SolveMs, bool IsYou, bool Summited = true);
 public sealed record LeaderboardResponse(
     int PuzzleNumber,
     IReadOnlyList<LeaderboardEntry> Top,
     LeaderboardEntry? Caller
+);
+
+public sealed record OverallLeaderboardEntry(
+    int Rank,
+    string DisplayName,
+    int TotalElevation,
+    int Summits,
+    int AscentsPlayed,
+    bool IsYou
+);
+public sealed record OverallLeaderboardResponse(
+    IReadOnlyList<OverallLeaderboardEntry> Top,
+    OverallLeaderboardEntry? Caller
+);
+
+public sealed record AdminPuzzlePreview(
+    int Number,
+    string Date,
+    string Heard,
+    string Answer,
+    IReadOnlyList<string> Accepted,
+    IReadOnlyList<PuzzleSlot> Slots
 );
 
 public sealed record MeProfileResponse(
@@ -120,7 +143,9 @@ public interface IGameRepo
     Task<GiveUpAttemptResult> GiveUpAsync(Guid playerId, PuzzleRecord puzzle);
 
     Task<LeaderboardResponse> GetLeaderboardAsync(int puzzleNumber, Guid? viewerId);
+    Task<OverallLeaderboardResponse> GetOverallLeaderboardAsync(Guid? viewerId);
     Task<MeProfileResponse> GetMeProfileAsync(Guid playerId, DateOnly today);
     Task<HistoryResponse> GetHistoryAsync(Guid playerId, DateOnly today, int? beforeNumber, int limit);
     Task<ArchiveRevealResponse?> GetArchiveRevealAsync(int puzzleNumber, DateOnly today, Guid? viewerId);
+    Task ResetSessionAsync(Guid playerId, int puzzleNumber);
 }
