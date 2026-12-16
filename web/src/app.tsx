@@ -321,7 +321,7 @@ export function App() {
       : null;
 
   const todayIso = localDateIso();
-  const maxAltitude = puzzle.maxAltitude || 1000;
+  const maxAltitude = puzzle.maxAltitude;
   const isVowelPart = active.part === "nucleus";
 
   return (
